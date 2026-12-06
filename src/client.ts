@@ -776,7 +776,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
         const getPaymentSummary = getJson("/api/pagos/resumen")
         const listNotifications = getJson("/api/notificaciones")
         const listNews = getHtml("/noticias").pipe(
-          Effect.map((html) => parseNewsHtml(html, baseOrigin))
+          Effect.map((html) => parseNewsHtml(html, `${baseUrl}/noticias`))
         )
 
         const bookSlot = Effect.fn("IgniteClient.bookSlot")(function*(idTurnoDisponibilidad: number) {

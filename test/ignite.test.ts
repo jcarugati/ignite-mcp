@@ -14,7 +14,7 @@ import {
   type IgniteClientError
 } from "../src/client.ts"
 import { createIgniteMcpServer } from "../src/server.ts"
-import { parseNewsHtml } from "../src/news.ts"
+import { isLoginFormHtml, parseNewsHtml } from "../src/news.ts"
 
 interface RecordedRequest {
   readonly method: string
@@ -528,8 +528,103 @@ describe("IgniteClient session and read routes", () => {
       assert.equal(loginPosts.length, 2)
 
       assert.deepEqual(parseNewsHtml('<main><div class="ignite-page"><p>Sin noticias</p></div></main>'), [])
+
+      // Hyphenated wrapper/sibling classes, Object.prototype entity names, encoded style quotes, and page-relative URLs.
+      const edgeParsed = parseNewsHtml(
+        `<div class="news-card-wrapper">
+          <div class="news-card">
+            <div class="news-img" style="background-image:url(&quot;uploads/a.jpg&quot;)">
+              <span class="news-tag-icon">*</span>
+              <span class="news-tag">Aviso</span>
+            </div>
+            <div class="news-body">
+              <h5>Card &toString; 1</h5>
+              <p>Texto 1</p>
+              <div class="news-date-label">Fecha</div>
+              <div class="news-date">06/12/2026</div>
+            </div>
+          </div>
+          <div class="news-card">
+            <div class="news-body">
+              <h5>Card 2</h5>
+              <p>Texto 2</p>
+            </div>
+          </div>
+        </div>`,
+        "https://gimnasys.com/ignite/noticias"
+      )
+      assert.deepEqual(edgeParsed, [
+        {
+          title: "Card &toString; 1",
+          body: "Texto 1",
+          tag: "Aviso",
+          date: "06/12/2026",
+          image: "https://gimnasys.com/ignite/uploads/a.jpg",
+          featured: false
+        },
+        {
+          title: "Card 2",
+          body: "Texto 2",
+          tag: null,
+          date: null,
+          image: null,
+          featured: false
+        }
+      ])
     } finally {
       await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("treats 200 text/html login-form responses on /noticias as expired sessions", async () => {
+    let returnedLoginHtmlOnce = false
+    const loginHtml =
+      '<div class="ignite-page-login"><form action="/ignite/login?next=/ignite/noticias" method="post"></form></div>'
+    assert.equal(isLoginFormHtml(loginHtml), true)
+
+    const fake = await startFakeIgniteServer({
+      onApiRequest: (req, res) => {
+        if (req.path === "/ignite/noticias") {
+          if (req.cookie === "gs_ignite=stale-cookie") {
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+            res.end(loginHtml)
+            return true
+          }
+          if (!returnedLoginHtmlOnce) {
+            returnedLoginHtmlOnce = true
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+            res.end(loginHtml)
+            return true
+          }
+        }
+        return false
+      }
+    })
+
+    const loginRuntime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+    const cookieRuntime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      sessionCookie: Redacted.make("gs_ignite=stale-cookie")
+    })
+
+    try {
+      const news = await loginRuntime.runPromise(IgniteClient.use((c) => c.listNews))
+      assert.equal(news.length, 2)
+      const loginPosts = fake.state.requests.filter((r) => r.method === "POST" && r.path === "/ignite/login")
+      assert.equal(loginPosts.length, 2)
+
+      const cookieExit = await cookieRuntime.runPromiseExit(IgniteClient.use((c) => c.listNews))
+      const cookieErr = expectFailure(cookieExit)
+      assert.equal(cookieErr._tag, "IgniteAuthError")
+      assert.match(cookieErr.message, /IGNITE_SESSION_COOKIE/)
+    } finally {
+      await loginRuntime.dispose()
+      await cookieRuntime.dispose()
       await fake.close()
     }
   })
