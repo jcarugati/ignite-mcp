@@ -1,0 +1,119 @@
+# Ignite MCP
+
+MCP server for the Ignite Barbell student panel on Gimnasys (`https://gimnasys.com/ignite`), exposing read-only queries (bookings, availability, schedules, make-up credits, payment summary) and two explicit booking-change tools (`book_slot`, `cancel_booking`).
+
+## Problem
+
+The gym panel has no public API. Its frontend calls session-protected JSON routes. An unofficial spec of those routes lives in [`docs/openapi.json`](docs/openapi.json).
+
+## Tools
+
+One stdio MCP server exposing five read-only tools and two booking-change tools:
+
+| Tool | Route | Input | Mutates state |
+|------|-------|-------|---------------|
+| `list_my_bookings` | `GET /api/mis-turnos` | none | No |
+| `get_availability` | `GET /api/disponibilidad` | `start`, `end` (`YYYY-MM-DD`, `end >= start`) | No |
+| `list_schedule` | `GET /api/horarios` | `date` (`YYYY-MM-DD`) | No |
+| `get_makeup_credits` | `GET /api/turnos-a-favor` | none | No |
+| `get_payment_summary` | `GET /api/pagos/resumen` | none | No |
+| `book_slot` | `POST /api/reservar` | `idTurnoDisponibilidad` (positive integer from `list_schedule`) | Yes |
+| `cancel_booking` | `POST /api/cancelar` | `idReservaTurno` (positive integer from `list_my_bookings`, **not** the slot ID) | Yes |
+
+### Warning: write tools (`book_slot` and `cancel_booking`)
+
+- `book_slot` and `cancel_booking` modify real gym bookings and are annotated as destructive (`destructiveHint: true`, `readOnlyHint: false`).
+- **Only call them when the user explicitly authorizes that exact slot.** Automated tests and unattended runs must never invoke them against the live `gimnasys.com` site.
+- They are **not** an atomic reschedule: cancelling one class does not guarantee the replacement slot can be booked.
+- Safety policy:
+  - Never auto-retried after a timeout, network error, or ambiguous response (an exact same-origin `302` to `/ignite/login` before the request ran may re-login and retry once).
+  - After every `POST` (success or ambiguous), the server calls `GET /api/mis-turnos` and returns `{ confirmed, response, bookings }` (plus `ambiguous: true` and `error` if the write outcome was ambiguous).
+  - If an error response is JSON with an `error` field, that message is surfaced directly.
+- Note: neither `POST` route has been executed against the live Gimnasys server; their payloads and responses are inferred from the frontend and verified only against the local fake server.
+
+## Out of scope
+
+- Payments, profile edits, and admin functions.
+- Persisting sessions or credentials to disk.
+
+## Session handling
+
+- Login flow: `GET /ignite/login` followed by `POST /ignite/login` (`application/x-www-form-urlencoded` with `username` and `password`). A live read-only probe verified that a successful login returns `302` with `Location: /ignite/dashboard` and sets the `gs_ignite` cookie, which is kept in memory only. (`docs/openapi.json` is kept verbatim as the pre-probe v0.3.0 snapshot; failed login behavior remains unverified and is assumed to redirect back to `/ignite/login`.)
+- Requests use `redirect: "manual"`. On API calls, a same-origin `302` to `/ignite/login` (or a non-JSON response on GETs) triggers one re-login and one retry, then fails with a clear error.
+- `Content-Type` must be JSON before parsing GET responses. Parsed JSON is passed through with unknown fields preserved (live verification observed `total` as an integer and an extra `rechazado` field on `/api/pagos/resumen`).
+- Dates and times carry no timezone; interpret them as `America/Argentina/Buenos_Aires`.
+- Credentials and cookies are never written to config files, argv, logs, or tool output.
+
+## Install
+
+1. **Prerequisites**: Node.js 24+ (tested with Node.js 26) and npm.
+2. **Clone, install, build, and test**:
+   ```bash
+   git clone https://github.com/jcarugati/ignite-mcp.git
+   cd ignite-mcp
+   npm install
+   npm run build
+   npm run typecheck
+   npm test
+   ```
+
+## Configure
+
+### Environment variables
+
+| Variable | Required | Purpose |
+|----------|----------|---------|
+| `IGNITE_USERNAME` | Yes (login mode) | Ignite Barbell account username. |
+| `IGNITE_PASSWORD` | Yes (login mode) | Ignite Barbell account password. |
+| `IGNITE_SESSION_COOKIE` | Alternative to user/pass | Full `Cookie` header value (`gs_ignite=<value>`) used directly without calling `/login`. |
+| `IGNITE_BASE_URL` | No | Overrides `https://gimnasys.com/ignite` (mainly for local testing). |
+
+### Generic MCP client configuration (stdio)
+
+Configure your MCP client to spawn `node /path/to/ignite-mcp/dist/index.js` over stdio and inject the environment variables from your shell or secret manager of choice (avoid committing credentials in plaintext config files):
+
+```json
+{
+  "mcpServers": {
+    "ignite": {
+      "command": "node",
+      "args": ["/path/to/ignite-mcp/dist/index.js"],
+      "env": {
+        "IGNITE_USERNAME": "<your-username>",
+        "IGNITE_PASSWORD": "<your-password>"
+      }
+    }
+  }
+}
+```
+
+## Getting the session cookie (`IGNITE_SESSION_COOKIE`)
+
+Gimnasys issues **no Bearer or JSON token**; the authenticated session is the `gs_ignite` cookie set by the web login form.
+
+If you want to run the server directly with a copied browser session instead of username/password login:
+
+1. Log in at `https://gimnasys.com/ignite` in a desktop browser.
+2. Open DevTools:
+   - **Chrome / Chromium**: **Application** → **Cookies** → `https://gimnasys.com` → copy the `gs_ignite` cookie value.
+   - **Firefox**: **Storage** → **Cookies** → `https://gimnasys.com` → copy the `gs_ignite` cookie value.
+   - Alternatively, open the **Network** tab, click any `/ignite/api/` request, and copy its `Cookie` request header.
+3. Pass it in `IGNITE_SESSION_COOKIE`:
+   ```bash
+   IGNITE_SESSION_COOKIE="gs_ignite=<value>" node dist/index.js
+   ```
+   When `IGNITE_SESSION_COOKIE` is set without `IGNITE_USERNAME`/`IGNITE_PASSWORD`, the server skips `/login`. If the cookie expires (`302` to `/ignite/login`), tool calls fail with a clear `"Session expired; copy a fresh IGNITE_SESSION_COOKIE from your browser."` error.
+
+> **Security warning**: The `gs_ignite` cookie grants the same account access as your password. Store it only in a password manager or ephemeral local environment, and **never** paste it in chat messages, git-tracked configs, or logs.
+
+## Verification gates
+
+```bash
+npm run typecheck   # tsc --noEmit (strict, exactOptionalPropertyTypes, noUncheckedIndexedAccess)
+npm run build       # tsc -p tsconfig.build.json -> dist/
+npm test            # node --test test/*.test.ts (local fake HTTP server + stdio MCP tests)
+```
+
+## Stack
+
+Node.js, TypeScript (`strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`), Effect, Zod, and the official MCP TypeScript SDK (`@modelcontextprotocol/sdk`).

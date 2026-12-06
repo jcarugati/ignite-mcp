@@ -1,0 +1,927 @@
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import http from "node:http"
+import type { AddressInfo } from "node:net"
+import path from "node:path"
+import { describe, it } from "node:test"
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
+import { Cause, Exit, ManagedRuntime, Redacted } from "effect"
+import {
+  IgniteClient,
+  type IgniteClientConfig,
+  type IgniteClientError
+} from "../src/client.ts"
+import { createIgniteMcpServer } from "../src/server.ts"
+
+interface RecordedRequest {
+  readonly method: string
+  readonly path: string
+  readonly query: Record<string, string>
+  readonly cookie: string | undefined
+  readonly body: string
+}
+
+interface FakeServerOptions {
+  readonly validUsername?: string
+  readonly validPassword?: string
+  readonly validSessions?: Set<string>
+  readonly onLoginGet?: (
+    req: RecordedRequest,
+    res: http.ServerResponse,
+    state: FakeServerState
+  ) => boolean | Promise<boolean>
+  readonly onApiRequest?: (
+    req: RecordedRequest,
+    res: http.ServerResponse,
+    state: FakeServerState
+  ) => boolean | Promise<boolean>
+  readonly onLoginPost?: (
+    req: RecordedRequest,
+    res: http.ServerResponse,
+    state: FakeServerState
+  ) => boolean | Promise<boolean>
+}
+
+interface FakeServerState {
+  readonly requests: Array<RecordedRequest>
+  readonly validSessions: Set<string>
+  readonly bookings: Array<{ id?: number; fecha: string; hora: string; extra?: string }>
+  nextSessionNum: number
+  nextBookingId: number
+}
+
+const readBody = (req: http.IncomingMessage): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const chunks: Array<Buffer> = []
+    req.on("data", (chunk: Buffer) => chunks.push(chunk))
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")))
+    req.on("error", reject)
+  })
+
+const parseCookieHeader = (cookieHeader: string | undefined): Record<string, string> => {
+  const result: Record<string, string> = {}
+  if (!cookieHeader) return result
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=")
+    if (eq > 0) {
+      result[part.slice(0, eq).trim()] = part.slice(eq + 1).trim()
+    }
+  }
+  return result
+}
+
+const startFakeIgniteServer = async (options: FakeServerOptions = {}) => {
+  const validUsername = options.validUsername ?? "student@example.com"
+  const validPassword = options.validPassword ?? "s3cr3t! $pass"
+  const state: FakeServerState = {
+    requests: [],
+    validSessions: options.validSessions ?? new Set<string>(),
+    bookings: [{ id: 101, fecha: "2026-12-21", hora: "18:00", extra: "keep-me" }],
+    nextSessionNum: 1,
+    nextBookingId: 200
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1")
+    const body = await readBody(req)
+    const query: Record<string, string> = {}
+    for (const [key, value] of url.searchParams.entries()) {
+      query[key] = value
+    }
+    const recorded: RecordedRequest = {
+      method: req.method ?? "GET",
+      path: url.pathname,
+      query,
+      cookie: req.headers.cookie,
+      body
+    }
+    state.requests.push(recorded)
+
+    if (recorded.method === "GET" && recorded.path === "/ignite/login") {
+      if (options.onLoginGet && (await options.onLoginGet(recorded, res, state))) {
+        return
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      res.end('<form action="/ignite/login" method="post"><input name="username"><input name="password"></form>')
+      return
+    }
+
+    if (recorded.method === "POST" && recorded.path === "/ignite/login") {
+      if (options.onLoginPost && (await options.onLoginPost(recorded, res, state))) {
+        return
+      }
+      const params = new URLSearchParams(body)
+      if (params.get("username") === validUsername && params.get("password") === validPassword) {
+        const token = `sess-${state.nextSessionNum++}`
+        state.validSessions.add(token)
+        res.writeHead(302, {
+          location: "/ignite/dashboard",
+          "set-cookie": `gs_ignite=${token}; Path=/ignite; HttpOnly`
+        })
+        res.end()
+        return
+      }
+      res.writeHead(302, { location: "/ignite/login" })
+      res.end()
+      return
+    }
+
+    if (options.onApiRequest && (await options.onApiRequest(recorded, res, state))) {
+      return
+    }
+
+    const cookies = parseCookieHeader(recorded.cookie)
+    const session = cookies["gs_ignite"]
+    if (!session || !state.validSessions.has(session)) {
+      res.writeHead(302, { location: "/ignite/login" })
+      res.end()
+      return
+    }
+
+    if (recorded.method === "GET" && recorded.path === "/ignite/api/mis-turnos") {
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" })
+      res.end(JSON.stringify(state.bookings))
+      return
+    }
+
+    if (recorded.method === "GET" && recorded.path === "/ignite/api/disponibilidad") {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(
+        JSON.stringify([
+          { fecha: recorded.query["inicio"], cupos: 4, extraDisponibilidad: true },
+          { fecha: recorded.query["fin"], cupos: 2, extraDisponibilidad: false }
+        ])
+      )
+      return
+    }
+
+    if (recorded.method === "GET" && recorded.path === "/ignite/api/horarios") {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(
+        JSON.stringify([
+          { id: 456, hora: "19:00", cupos: 3, fechaSolicitada: recorded.query["fecha"] }
+        ])
+      )
+      return
+    }
+
+    if (recorded.method === "GET" && recorded.path === "/ignite/api/turnos-a-favor") {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ saldo: { disponibles: 1, hasta: "2026-12-31" }, extraCreditField: "v1" }))
+      return
+    }
+
+    if (recorded.method === "GET" && recorded.path === "/ignite/api/pagos/resumen") {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(
+        JSON.stringify({
+          total: 50000,
+          rechazado: null,
+          detalle: [{ plan: "Full", periodo: "2026-12", precio: 50000, promo: null }]
+        })
+      )
+      return
+    }
+
+    if (recorded.method === "POST" && recorded.path === "/ignite/api/reservar") {
+      const payload = JSON.parse(body) as { idTurnoDisponibilidad?: number }
+      const slotId = payload.idTurnoDisponibilidad
+      if (typeof slotId !== "number") {
+        res.writeHead(400, { "content-type": "application/json" })
+        res.end(JSON.stringify({ error: "Missing idTurnoDisponibilidad" }))
+        return
+      }
+      const newId = state.nextBookingId++
+      state.bookings.push({ id: newId, fecha: "2026-12-22", hora: "19:00" })
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ ok: true }))
+      return
+    }
+
+    if (recorded.method === "POST" && recorded.path === "/ignite/api/cancelar") {
+      const payload = JSON.parse(body) as { idReservaTurno?: number }
+      const bookingId = payload.idReservaTurno
+      const index = state.bookings.findIndex((b) => b.id === bookingId)
+      if (index === -1) {
+        res.writeHead(404, { "content-type": "application/json" })
+        res.end(JSON.stringify({ error: "Reserva no encontrada" }))
+        return
+      }
+      state.bookings.splice(index, 1)
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ saldo: { disponibles: 2, hasta: "2026-12-31" } }))
+      return
+    }
+
+    res.writeHead(404, { "content-type": "text/plain" })
+    res.end("Not Found")
+  })
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address() as AddressInfo
+  const baseUrl = `http://127.0.0.1:${address.port}/ignite`
+
+  return {
+    baseUrl,
+    state,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.closeAllConnections()
+        server.close((error) => (error ? reject(error) : resolve()))
+      })
+  }
+}
+
+const makeRuntime = (config: IgniteClientConfig) => ManagedRuntime.make(IgniteClient.makeLayer(config))
+
+const expectFailure = <A>(exit: Exit.Exit<A, IgniteClientError>): IgniteClientError => {
+  assert.ok(Exit.isFailure(exit), "expected Effect to fail")
+  const error = Cause.findErrorOption(exit.cause)
+  assert.equal(error._tag, "Some", "expected typed IgniteClientError failure")
+  return error.value
+}
+
+const firstTextContent = (result: unknown): string => {
+  assert.ok(result !== null && typeof result === "object" && "content" in result)
+  const content = (result as { content: unknown }).content
+  assert.ok(Array.isArray(content), "expected tool result content array")
+  const first = content[0] as { type?: unknown; text?: unknown } | undefined
+  assert.ok(first && first.type === "text" && typeof first.text === "string")
+  return first.text
+}
+
+describe("IgniteClient session and read routes", () => {
+  it("logs in once via GET+POST /login, reuses gs_ignite cookie, and passes unknown fields through", async () => {
+    const fake = await startFakeIgniteServer()
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+
+    try {
+      const bookings = await runtime.runPromise(IgniteClient.use((c) => c.listMyBookings))
+      assert.deepEqual(bookings, [
+        { id: 101, fecha: "2026-12-21", hora: "18:00", extra: "keep-me" }
+      ])
+
+      const availability = await runtime.runPromise(
+        IgniteClient.use((c) => c.getAvailability("2026-12-01", "2026-12-31"))
+      )
+      assert.deepEqual(availability, [
+        { fecha: "2026-12-01", cupos: 4, extraDisponibilidad: true },
+        { fecha: "2026-12-31", cupos: 2, extraDisponibilidad: false }
+      ])
+
+      const schedule = await runtime.runPromise(IgniteClient.use((c) => c.listSchedule("2026-12-21")))
+      assert.deepEqual(schedule, [{ id: 456, hora: "19:00", cupos: 3, fechaSolicitada: "2026-12-21" }])
+
+      const credits = await runtime.runPromise(IgniteClient.use((c) => c.getMakeupCredits))
+      assert.deepEqual(credits, { saldo: { disponibles: 1, hasta: "2026-12-31" }, extraCreditField: "v1" })
+
+      const payments = await runtime.runPromise(IgniteClient.use((c) => c.getPaymentSummary))
+      assert.deepEqual(payments, {
+        total: 50000,
+        rechazado: null,
+        detalle: [{ plan: "Full", periodo: "2026-12", precio: 50000, promo: null }]
+      })
+
+      const loginGets = fake.state.requests.filter((r) => r.method === "GET" && r.path === "/ignite/login")
+      const loginPosts = fake.state.requests.filter((r) => r.method === "POST" && r.path === "/ignite/login")
+      assert.equal(loginGets.length, 1)
+      assert.equal(loginPosts.length, 1)
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("re-logs in once and retries once after 302 expiry to /ignite/login", async () => {
+    const fake = await startFakeIgniteServer()
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+
+    try {
+      await runtime.runPromise(IgniteClient.use((c) => c.listMyBookings))
+      fake.state.validSessions.clear()
+
+      const payments = await runtime.runPromise(IgniteClient.use((c) => c.getPaymentSummary))
+      assert.equal((payments as { total: number }).total, 50000)
+
+      const loginPosts = fake.state.requests.filter((r) => r.method === "POST" && r.path === "/ignite/login")
+      const paymentGets = fake.state.requests.filter((r) => r.path === "/ignite/api/pagos/resumen")
+      assert.equal(loginPosts.length, 2)
+      assert.equal(paymentGets.length, 2)
+      assert.equal(paymentGets[0]?.cookie, "gs_ignite=sess-1")
+      assert.equal(paymentGets[1]?.cookie, "gs_ignite=sess-2")
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("does not hang when a 302 redirect stalls its response body", async () => {
+    let stalledOnce = false
+    const fake = await startFakeIgniteServer({
+      onApiRequest: (req, res) => {
+        if (!stalledOnce && req.path === "/ignite/api/pagos/resumen") {
+          stalledOnce = true
+          res.writeHead(302, { location: "/ignite/login", "content-length": "100" })
+          res.write("partial")
+          // Intentionally keep the body open past client timeout.
+          return true
+        }
+        return false
+      }
+    })
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass"),
+      requestTimeoutMs: 80
+    })
+
+    try {
+      const payments = await runtime.runPromise(IgniteClient.use((c) => c.getPaymentSummary))
+      assert.equal((payments as { total: number }).total, 50000)
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("fails cleanly after 1 re-login and 1 retry on persistent non-JSON responses", async () => {
+    const fake = await startFakeIgniteServer({
+      onApiRequest: (req, res) => {
+        if (req.path === "/ignite/api/mis-turnos") {
+          res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          res.end("<html><body>Login required</body></html>")
+          return true
+        }
+        return false
+      }
+    })
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+
+    try {
+      const exit = await runtime.runPromiseExit(IgniteClient.use((c) => c.listMyBookings))
+      const error = expectFailure(exit)
+      assert.equal(error._tag, "IgniteApiError")
+      assert.match(error.message, /Expected JSON response/i)
+      assert.match(error.message, /text\/html/i)
+      assert.doesNotMatch(error.message, /s3cr3t|sess-/)
+
+      const loginPosts = fake.state.requests.filter((r) => r.method === "POST" && r.path === "/ignite/login")
+      const apiCalls = fake.state.requests.filter((r) => r.path === "/ignite/api/mis-turnos")
+      assert.equal(loginPosts.length, 2)
+      assert.equal(apiCalls.length, 2)
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("supports IGNITE_SESSION_COOKIE mode without login and fails clearly on 302 expiry", async () => {
+    const fake = await startFakeIgniteServer({
+      validSessions: new Set(["manual-cookie-123"])
+    })
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      sessionCookie: Redacted.make("gs_ignite=manual-cookie-123")
+    })
+
+    try {
+      const credits = await runtime.runPromise(IgniteClient.use((c) => c.getMakeupCredits))
+      assert.equal((credits as { saldo: { disponibles: number } }).saldo.disponibles, 1)
+
+      assert.equal(fake.state.requests.filter((r) => r.path === "/ignite/login").length, 0)
+
+      fake.state.validSessions.clear()
+
+      const exit = await runtime.runPromiseExit(IgniteClient.use((c) => c.listMyBookings))
+      const error = expectFailure(exit)
+      assert.equal(error._tag, "IgniteAuthError")
+      assert.match(error.message, /Session expired/i)
+      assert.match(error.message, /IGNITE_SESSION_COOKIE/)
+      assert.doesNotMatch(error.message, /manual-cookie-123/)
+      assert.equal(fake.state.requests.filter((r) => r.path === "/ignite/login").length, 0)
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("rejects login when only GET /login sets gs_ignite and POST /login sets no cookie", async () => {
+    const fake = await startFakeIgniteServer({
+      onLoginGet: (_req, res) => {
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "set-cookie": "gs_ignite=pre-auth-cookie; Path=/ignite; HttpOnly"
+        })
+        res.end("<form></form>")
+        return true
+      },
+      onLoginPost: (_req, res) => {
+        res.writeHead(302, { location: "/ignite/dashboard" })
+        res.end()
+        return true
+      }
+    })
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+
+    try {
+      const exit = await runtime.runPromiseExit(IgniteClient.use((c) => c.listMyBookings))
+      const error = expectFailure(exit)
+      assert.equal(error._tag, "IgniteAuthError")
+      assert.match(error.message, /gs_ignite/i)
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+})
+
+describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
+  it("books and cancels slots using real /api/mis-turnos shapes and confirms state", async () => {
+    const fake = await startFakeIgniteServer()
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+
+    try {
+      const booked = await runtime.runPromise(IgniteClient.use((c) => c.bookSlot(456)))
+      assert.equal(booked.confirmed, true)
+      assert.deepEqual(booked.response, { ok: true })
+      assert.ok(Array.isArray(booked.bookings))
+      assert.equal(booked.bookings.length, 2)
+
+      const cancelled = await runtime.runPromise(IgniteClient.use((c) => c.cancelBooking(200)))
+      assert.equal(cancelled.confirmed, true)
+      assert.deepEqual(cancelled.response, { saldo: { disponibles: 2, hasta: "2026-12-31" } })
+      assert.ok(Array.isArray(cancelled.bookings))
+      assert.equal(cancelled.bookings.length, 1)
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("does not falsely confirm booking when an unrelated booking shares the slot ID, or cancelling an absent ID", async () => {
+    const fake = await startFakeIgniteServer({
+      onApiRequest: (req, res) => {
+        if (req.method === "POST" && (req.path === "/ignite/api/reservar" || req.path === "/ignite/api/cancelar")) {
+          // Return 200 without modifying state.bookings.
+          res.writeHead(200, { "content-type": "application/json" })
+          res.end(JSON.stringify({ ok: true }))
+          return true
+        }
+        return false
+      }
+    })
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+
+    try {
+      // Existing booking has id 101; requesting slotId 101 without a new booking appearing must NOT confirm.
+      const bookNoop = await runtime.runPromise(IgniteClient.use((c) => c.bookSlot(101)))
+      assert.equal(bookNoop.confirmed, false)
+
+      // Cancelling an ID that was never booked (e.g. a slot ID 999) must NOT confirm.
+      const cancelAbsent = await runtime.runPromise(IgniteClient.use((c) => c.cancelBooking(999)))
+      assert.equal(cancelAbsent.confirmed, false)
+
+      // Rows lacking numeric IDs cannot confirm cancellation.
+      fake.state.bookings.length = 0
+      fake.state.bookings.push({ fecha: "2026-12-21", hora: "18:00" })
+      const cancelNoIds = await runtime.runPromise(IgniteClient.use((c) => c.cancelBooking(101)))
+      assert.equal(cancelNoIds.confirmed, false)
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("does not retry POST after timeout and checks GET /api/mis-turnos for confirmation", async () => {
+    let postCount = 0
+    const fake = await startFakeIgniteServer({
+      onApiRequest: async (req, res, state) => {
+        if (req.method === "POST" && req.path === "/ignite/api/reservar") {
+          postCount++
+          // Server creates booking (real shape without idTurnoDisponibilidad) then stalls past timeout.
+          state.bookings.push({ id: 300, fecha: "2026-12-23", hora: "19:00" })
+          await new Promise((resolve) => setTimeout(resolve, 250))
+          if (!res.writableEnded) {
+            res.writeHead(200, { "content-type": "application/json" })
+            res.end(JSON.stringify({ ok: true }))
+          }
+          return true
+        }
+        return false
+      }
+    })
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass"),
+      requestTimeoutMs: 80
+    })
+
+    try {
+      const result = await runtime.runPromise(IgniteClient.use((c) => c.bookSlot(777)))
+      assert.equal(postCount, 1, "POST must NOT be retried after timeout")
+      assert.equal(result.ambiguous, true)
+      assert.equal(result.confirmed, true)
+      assert.equal(result.response, null)
+      assert.match(result.error ?? "", /timed out/i)
+      const stateChecks = fake.state.requests.filter((r) => r.method === "GET" && r.path === "/ignite/api/mis-turnos")
+      assert.equal(stateChecks.length, 2)
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("preserves successful POST response when post-POST confirmation GET fails", async () => {
+    let misTurnosCount = 0
+    const fake = await startFakeIgniteServer({
+      onApiRequest: (req, res) => {
+        if (req.method === "GET" && req.path === "/ignite/api/mis-turnos") {
+          misTurnosCount++
+          if (misTurnosCount === 2) {
+            res.writeHead(503, { "content-type": "text/plain" })
+            res.end("Service Unavailable")
+            return true
+          }
+        }
+        return false
+      }
+    })
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+
+    try {
+      const result = await runtime.runPromise(IgniteClient.use((c) => c.bookSlot(456)))
+      assert.equal(result.confirmed, false)
+      assert.equal(result.ambiguous, true)
+      assert.deepEqual(result.response, { ok: true })
+      assert.equal(result.bookings, null)
+      assert.match(result.error ?? "", /succeeded.*confirmation.*failed/i)
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("treats 5xx with JSON error as ambiguous, surfaces error, preserves response, and runs confirmation GET", async () => {
+    const fake = await startFakeIgniteServer({
+      onApiRequest: (req, res, state) => {
+        if (req.method === "POST" && req.path === "/ignite/api/reservar") {
+          // Simulate mutation applied before server returned 500 JSON error.
+          state.bookings.push({ id: 305, fecha: "2026-12-24", hora: "18:00" })
+          res.writeHead(500, { "content-type": "application/json" })
+          res.end(JSON.stringify({ error: "Error interno al notificar" }))
+          return true
+        }
+        return false
+      }
+    })
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+
+    try {
+      const result = await runtime.runPromise(IgniteClient.use((c) => c.bookSlot(456)))
+      assert.equal(result.ambiguous, true)
+      assert.equal(result.confirmed, true)
+      assert.deepEqual(result.response, { error: "Error interno al notificar" })
+      assert.match(result.error ?? "", /Error interno al notificar/)
+
+      const reservePosts = fake.state.requests.filter(
+        (r) => r.method === "POST" && r.path === "/ignite/api/reservar"
+      )
+      assert.equal(reservePosts.length, 1)
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("re-logs in and retries POST once on exact same-origin 302 to /ignite/login", async () => {
+    let expiredPostOnce = false
+    const fake = await startFakeIgniteServer({
+      onApiRequest: (req, res, state) => {
+        if (!expiredPostOnce && req.method === "POST" && req.path === "/ignite/api/reservar") {
+          expiredPostOnce = true
+          state.validSessions.clear()
+          res.writeHead(302, { location: "/ignite/login" })
+          res.end()
+          return true
+        }
+        return false
+      }
+    })
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+
+    try {
+      const booked = await runtime.runPromise(IgniteClient.use((c) => c.bookSlot(456)))
+      assert.equal(booked.confirmed, true)
+
+      const reservePosts = fake.state.requests.filter(
+        (r) => r.method === "POST" && r.path === "/ignite/api/reservar"
+      )
+      const loginPosts = fake.state.requests.filter(
+        (r) => r.method === "POST" && r.path === "/ignite/login"
+      )
+      assert.equal(reservePosts.length, 2)
+      assert.equal(loginPosts.length, 2)
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("does not retry POST on 307 or cross-origin 302 redirects to /ignite/login", async () => {
+    for (const redirectCase of [
+      { status: 307, location: "/ignite/login" },
+      { status: 302, location: "https://other.example/ignite/login" }
+    ]) {
+      const fake = await startFakeIgniteServer({
+        onApiRequest: (req, res) => {
+          if (req.method === "POST" && req.path === "/ignite/api/reservar") {
+            res.writeHead(redirectCase.status, { location: redirectCase.location })
+            res.end()
+            return true
+          }
+          return false
+        }
+      })
+      const runtime = makeRuntime({
+        baseUrl: fake.baseUrl,
+        username: Redacted.make("student@example.com"),
+        password: Redacted.make("s3cr3t! $pass")
+      })
+
+      try {
+        const result = await runtime.runPromise(IgniteClient.use((c) => c.bookSlot(456)))
+        assert.equal(result.ambiguous, true)
+        assert.equal(result.confirmed, false)
+        const reservePosts = fake.state.requests.filter(
+          (r) => r.method === "POST" && r.path === "/ignite/api/reservar"
+        )
+        assert.equal(reservePosts.length, 1)
+      } finally {
+        await runtime.dispose()
+        await fake.close()
+      }
+    }
+  })
+
+  it("surfaces JSON error field from 4xx write error responses without retrying", async () => {
+    const fake = await startFakeIgniteServer({
+      onApiRequest: (req, res) => {
+        if (req.method === "POST" && req.path === "/ignite/api/reservar") {
+          res.writeHead(409, { "content-type": "application/json" })
+          res.end(JSON.stringify({ error: "No hay cupos disponibles para este horario" }))
+          return true
+        }
+        return false
+      }
+    })
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+
+    try {
+      const exit = await runtime.runPromiseExit(IgniteClient.use((c) => c.bookSlot(456)))
+      const error = expectFailure(exit)
+      assert.equal(error._tag, "IgniteApiError")
+      assert.match(error.message, /No hay cupos disponibles para este horario/)
+
+      const reservePosts = fake.state.requests.filter(
+        (r) => r.method === "POST" && r.path === "/ignite/api/reservar"
+      )
+      assert.equal(reservePosts.length, 1)
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("rejects invalid ids before making any HTTP call", async () => {
+    const fake = await startFakeIgniteServer()
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+
+    try {
+      for (const bad of [0, -5, 1.5, Number.NaN]) {
+        const bookExit = await runtime.runPromiseExit(IgniteClient.use((c) => c.bookSlot(bad)))
+        assert.equal(expectFailure(bookExit)._tag, "IgniteValidationError")
+
+        const cancelExit = await runtime.runPromiseExit(IgniteClient.use((c) => c.cancelBooking(bad)))
+        assert.equal(expectFailure(cancelExit)._tag, "IgniteValidationError")
+      }
+      assert.equal(fake.state.requests.length, 0)
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+})
+
+describe("MCP server tools and input validation", () => {
+  it("exposes all 7 tools with expected annotations and validates date and id inputs", async () => {
+    const fake = await startFakeIgniteServer()
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+    const server = createIgniteMcpServer((effect) => runtime.runPromiseExit(effect))
+    const client = new Client({ name: "ignite-test-client", version: "0.1.0" })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+
+    try {
+      const { tools } = await client.listTools()
+      const byName = new Map(tools.map((t) => [t.name, t]))
+      assert.deepEqual(Array.from(byName.keys()).sort(), [
+        "book_slot",
+        "cancel_booking",
+        "get_availability",
+        "get_makeup_credits",
+        "get_payment_summary",
+        "list_my_bookings",
+        "list_schedule"
+      ])
+
+      for (const ro of [
+        "list_my_bookings",
+        "get_availability",
+        "list_schedule",
+        "get_makeup_credits",
+        "get_payment_summary"
+      ]) {
+        assert.equal(byName.get(ro)?.annotations?.readOnlyHint, true)
+        assert.equal(byName.get(ro)?.annotations?.destructiveHint, false)
+      }
+
+      for (const rw of ["book_slot", "cancel_booking"]) {
+        assert.equal(byName.get(rw)?.annotations?.readOnlyHint, false)
+        assert.equal(byName.get(rw)?.annotations?.destructiveHint, true)
+      }
+
+      // Invalid inputs rejected without hitting HTTP server.
+      const reversedRange = await client.callTool({
+        name: "get_availability",
+        arguments: { start: "2026-12-10", end: "2026-12-01" }
+      })
+      assert.equal(reversedRange.isError, true)
+
+      const badCalendarDate = await client.callTool({
+        name: "list_schedule",
+        arguments: { date: "2026-02-30" }
+      })
+      assert.equal(badCalendarDate.isError, true)
+
+      const badFormat = await client.callTool({
+        name: "list_schedule",
+        arguments: { date: "2026/12/01" }
+      })
+      assert.equal(badFormat.isError, true)
+
+      const badSlotId = await client.callTool({
+        name: "book_slot",
+        arguments: { idTurnoDisponibilidad: 0 }
+      })
+      assert.equal(badSlotId.isError, true)
+
+      const badBookingId = await client.callTool({
+        name: "cancel_booking",
+        arguments: { idReservaTurno: -3 }
+      })
+      assert.equal(badBookingId.isError, true)
+
+      assert.equal(fake.state.requests.length, 0)
+
+      // Valid leap-day schedule call works.
+      const leapCall = await client.callTool({
+        name: "list_schedule",
+        arguments: { date: "2024-02-29" }
+      })
+      assert.notEqual(leapCall.isError, true)
+      assert.deepEqual(JSON.parse(firstTextContent(leapCall)), [
+        { id: 456, hora: "19:00", cupos: 3, fechaSolicitada: "2024-02-29" }
+      ])
+
+      // Equal start/end range works.
+      const sameDayCall = await client.callTool({
+        name: "get_availability",
+        arguments: { start: "2026-12-15", end: "2026-12-15" }
+      })
+      assert.notEqual(sameDayCall.isError, true)
+    } finally {
+      await client.close()
+      await server.close()
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+})
+
+describe("stdio MCP entrypoint (dist/index.js)", () => {
+  const entryPath = path.resolve(import.meta.dirname, "../dist/index.js")
+
+  it("fails fast with a clear message when credentials are missing", async () => {
+    const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, [entryPath], {
+        env: { PATH: process.env["PATH"] ?? "" }
+      })
+      let stdout = ""
+      let stderr = ""
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8")
+      })
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8")
+      })
+      child.on("error", reject)
+      child.on("close", (code) => resolve({ code, stdout, stderr }))
+    })
+
+    assert.notEqual(result.code, 0)
+    assert.equal(result.stdout, "")
+    assert.match(result.stderr, /IGNITE_USERNAME.*IGNITE_PASSWORD.*IGNITE_SESSION_COOKIE/i)
+  })
+
+  it("serves MCP over stdio using env credentials without leaking secrets", async () => {
+    const secretUser = "stdio-user@example.com"
+    const secretPass = "p@ss $with 'quotes' & spaces"
+    const fake = await startFakeIgniteServer({
+      validUsername: secretUser,
+      validPassword: secretPass
+    })
+
+    const stderrChunks: Array<string> = []
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [entryPath],
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        IGNITE_BASE_URL: fake.baseUrl,
+        IGNITE_USERNAME: secretUser,
+        IGNITE_PASSWORD: secretPass
+      },
+      stderr: "pipe"
+    })
+    transport.stderr?.on("data", (chunk: Buffer) => {
+      stderrChunks.push(chunk.toString("utf8"))
+    })
+
+    const client = new Client({ name: "ignite-stdio-test", version: "0.1.0" })
+    try {
+      await client.connect(transport)
+      const res = await client.callTool({ name: "get_payment_summary", arguments: {} })
+      assert.notEqual(res.isError, true)
+      assert.equal((JSON.parse(firstTextContent(res)) as { total: number }).total, 50000)
+
+      const stderrText = stderrChunks.join("")
+      assert.doesNotMatch(stderrText, /stdio-user|quotes/)
+    } finally {
+      await client.close()
+      await fake.close()
+    }
+  })
+})

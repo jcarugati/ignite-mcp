@@ -1,0 +1,594 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Gimnasys / Ignite Barbell • API interna de consulta",
+    "version": "0.3.0",
+    "description": "Especificación no oficial del inicio de sesión y de las consultas del panel de alumnos de Ignite Barbell, más dos operaciones que cambian turnos. Verificación: 6 de diciembre de 2026. Los esquemas describen lo observado en el frontend. Los POST de reserva y cancelación no se ejecutaron. No incluye pagos, cambios de perfil ni funciones de administración."
+  },
+  "servers": [
+    {
+      "url": "https://gimnasys.com/ignite",
+      "description": "Panel de Ignite Barbell"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Sesión"
+    },
+    {
+      "name": "Turnos"
+    },
+    {
+      "name": "Cuenta"
+    },
+    {
+      "name": "Cambios de turnos",
+      "description": "Operaciones que modifican reservas reales; solo usar con autorización para el turno exacto."
+    }
+  ],
+  "x-source": "https://gimnasys.com/js/site.js",
+  "x-session": {
+    "description": "Iniciá sesión por el formulario web documentado en /login. Las consultas requieren una sesión válida. No se verificaron el mecanismo exacto de sesión, el nombre de una posible cookie ni su duración. No se identificó un endpoint documentado que emita un token JSON o Bearer.",
+    "headless": "Conservar únicamente la propia sesión en un perfil local seguro. No seguir automáticamente redirects cuando se quiera detectar expiración. Si la respuesta es 302 hacia /ignite/login o termina allí, detenerse y volver a iniciar sesión. Comprobar Content-Type JSON antes de parsear. Los campos fecha y hora no traen zona; para el gimnasio interpretar en America/Argentina/Buenos_Aires."
+  },
+  "paths": {
+    "/login": {
+      "get": {
+        "tags": [
+          "Sesión"
+        ],
+        "operationId": "verFormularioLogin",
+        "summary": "Abrir el formulario de inicio de sesión web",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Formulario HTML verificado sin sesión.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Otros estados no verificados."
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Sesión"
+        ],
+        "operationId": "iniciarSesionWeb",
+        "summary": "Enviar el formulario de inicio de sesión",
+        "description": "La ruta y los nombres de campos se observaron en el HTML público, sin enviar credenciales. El tipo de contenido representa el envío estándar del formulario HTML. No se capturó el POST ni se confirmaron sus códigos, encabezados o cuerpo; no debe interpretarse como un endpoint de emisión de tokens. Para consultas headless, preferí iniciar sesión por el formulario en un contexto de navegador propio y comprobar que el panel autenticado abrió antes de consultar.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "username",
+                  "password"
+                ],
+                "properties": {
+                  "username": {
+                    "type": "string",
+                    "description": "Usuario de la cuenta de Ignite."
+                  },
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "writeOnly": true,
+                    "description": "Contraseña de la cuenta; no guardar ni registrar su valor."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "Respuesta del POST no verificada. No se documentan como confirmados un token, un Set-Cookie, un código HTTP ni un esquema de error."
+          }
+        }
+      }
+    },
+    "/api/mis-turnos": {
+      "get": {
+        "operationId": "listarMisTurnos",
+        "summary": "Listar mis próximas reservas",
+        "tags": [
+          "Turnos"
+        ],
+        "x-evidencia": {
+          "frontend": "Identificado en el JavaScript público de Gimnasys.",
+          "sinSesion": "HTTP 302 a /ignite/login observado.",
+          "conSesion": "La interfaz mostró los turnos. El cuerpo JSON no se capturó directamente."
+        },
+        "responses": {
+          "200": {
+            "description": "Respuesta JSON esperada según los campos consumidos por la interfaz.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TurnoReservado"
+                  }
+                }
+              }
+            }
+          },
+          "302": {
+            "$ref": "#/components/responses/InicioDeSesion"
+          },
+          "default": {
+            "description": "Otros códigos y cuerpos de error no verificados."
+          }
+        }
+      }
+    },
+    "/api/disponibilidad": {
+      "get": {
+        "operationId": "verDisponibilidad",
+        "summary": "Ver cupos por fecha en un intervalo",
+        "tags": [
+          "Turnos"
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "inicio",
+            "required": true,
+            "description": "Primer día del intervalo consultado.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-01"
+          },
+          {
+            "in": "query",
+            "name": "fin",
+            "required": true,
+            "description": "Último día que envía la interfaz. Inclusividad efectiva y rango máximo no verificados.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-31"
+          }
+        ],
+        "x-evidencia": {
+          "frontend": "Identificado en el JavaScript público de Gimnasys.",
+          "sinSesion": "HTTP 302 a /ignite/login observado.",
+          "conSesion": "No se capturó una respuesta autenticada; el esquema se infiere del código de la interfaz."
+        },
+        "responses": {
+          "200": {
+            "description": "Respuesta JSON esperada según los campos consumidos por la interfaz.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DisponibilidadDiaria"
+                  }
+                }
+              }
+            }
+          },
+          "302": {
+            "$ref": "#/components/responses/InicioDeSesion"
+          },
+          "default": {
+            "description": "Otros códigos y cuerpos de error no verificados."
+          }
+        }
+      }
+    },
+    "/api/horarios": {
+      "get": {
+        "operationId": "listarHorarios",
+        "summary": "Ver horarios y cupos de una fecha",
+        "tags": [
+          "Turnos"
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "fecha",
+            "required": true,
+            "description": "Día a consultar.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-01"
+          }
+        ],
+        "x-evidencia": {
+          "frontend": "Identificado en el JavaScript público de Gimnasys.",
+          "sinSesion": "HTTP 302 a /ignite/login observado.",
+          "conSesion": "No se capturó una respuesta autenticada; el esquema se infiere del código de la interfaz."
+        },
+        "responses": {
+          "200": {
+            "description": "Respuesta JSON esperada según los campos consumidos por la interfaz.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Horario"
+                  }
+                }
+              }
+            }
+          },
+          "302": {
+            "$ref": "#/components/responses/InicioDeSesion"
+          },
+          "default": {
+            "description": "Otros códigos y cuerpos de error no verificados."
+          }
+        }
+      }
+    },
+    "/api/turnos-a-favor": {
+      "get": {
+        "operationId": "verTurnosAFavor",
+        "summary": "Consultar el saldo de turnos recuperables",
+        "tags": [
+          "Turnos"
+        ],
+        "x-evidencia": {
+          "frontend": "Identificado en el JavaScript público de Gimnasys.",
+          "sinSesion": "HTTP 302 a /ignite/login observado.",
+          "conSesion": "No se capturó una respuesta autenticada; el esquema se infiere del código de la interfaz."
+        },
+        "responses": {
+          "200": {
+            "description": "Respuesta JSON esperada según los campos consumidos por la interfaz.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TurnosAFavor"
+                }
+              }
+            }
+          },
+          "302": {
+            "$ref": "#/components/responses/InicioDeSesion"
+          },
+          "default": {
+            "description": "Otros códigos y cuerpos de error no verificados."
+          }
+        }
+      }
+    },
+    "/api/pagos/resumen": {
+      "get": {
+        "operationId": "verResumenDePagos",
+        "summary": "Consultar el resumen pendiente sin iniciar un pago",
+        "tags": [
+          "Cuenta"
+        ],
+        "x-evidencia": {
+          "frontend": "Identificado en el JavaScript público de Gimnasys.",
+          "sinSesion": "HTTP 302 a /ignite/login observado.",
+          "conSesion": "No se capturó una respuesta autenticada; el esquema se infiere del código de la interfaz."
+        },
+        "responses": {
+          "200": {
+            "description": "Respuesta JSON esperada según los campos consumidos por la interfaz.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumenDePagos"
+                }
+              }
+            }
+          },
+          "302": {
+            "$ref": "#/components/responses/InicioDeSesion"
+          },
+          "default": {
+            "description": "Otros códigos y cuerpos de error no verificados."
+          }
+        }
+      }
+    },
+    "/api/reservar": {
+      "post": {
+        "tags": [
+          "Cambios de turnos"
+        ],
+        "operationId": "reservarTurno",
+        "summary": "Reservar un horario libre",
+        "description": "Requiere la sesión web de la cuenta del alumno. Cambia una reserva real. El contrato está inferido del frontend y no fue ensayado contra el servidor.",
+        "x-side-effect": true,
+        "x-evidencia": {
+          "frontend": "Método, ruta relativa y campo consumidos por la interfaz.",
+          "servidor": "No se ejecutó el POST; estados, permisos, límites y cuerpos no verificados."
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "idTurnoDisponibilidad"
+                ],
+                "properties": {
+                  "idTurnoDisponibilidad": {
+                    "type": "integer",
+                    "description": "ID del horario, devuelto en el campo id de GET /api/horarios."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "2XX": {
+            "description": "Respuesta exitosa esperada por el frontend; no inspecciona campos específicos del cuerpo."
+          },
+          "default": {
+            "description": "Código y estructura no verificados. Si la respuesta de error es JSON, el frontend intenta leer su campo error."
+          }
+        }
+      }
+    },
+    "/api/cancelar": {
+      "post": {
+        "tags": [
+          "Cambios de turnos"
+        ],
+        "operationId": "cancelarMiTurno",
+        "summary": "Cancelar una reserva propia",
+        "description": "Requiere la sesión web de la cuenta del alumno. Cambia una reserva real. El contrato está inferido del frontend y no fue ensayado contra el servidor.",
+        "x-side-effect": true,
+        "x-evidencia": {
+          "frontend": "Método, ruta relativa y campo consumidos por la interfaz.",
+          "servidor": "No se ejecutó el POST; estados, permisos, límites y cuerpos no verificados."
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "idReservaTurno"
+                ],
+                "properties": {
+                  "idReservaTurno": {
+                    "type": "integer",
+                    "description": "ID de la reserva existente, devuelto en el campo id de GET /api/mis-turnos, no el ID del horario libre."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "2XX": {
+            "description": "En caso de recibir JSON, el frontend puede mostrar un saldo de turnos a favor. No se comprobó cuándo corresponde ni si el cuerpo siempre está presente.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "saldo": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/Saldo"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Código y estructura no verificados. Si la respuesta de error es JSON, el frontend intenta leer su campo error."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "InicioDeSesion": {
+        "description": "Sin sesión válida: redirección al inicio de sesión, no una respuesta JSON.",
+        "headers": {
+          "Location": {
+            "schema": {
+              "type": "string"
+            },
+            "example": "/ignite/login"
+          }
+        }
+      }
+    },
+    "schemas": {
+      "TurnoReservado": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Identificador numérico inferido del uso en el frontend; no se verificó el tipo contra el JSON real."
+          },
+          "fecha": {
+            "type": "string",
+            "format": "date",
+            "description": "Fecha local, AAAA-MM-DD."
+          },
+          "hora": {
+            "type": "string",
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+            "description": "Hora local HH:mm, sin zona en el campo."
+          }
+        },
+        "required": [
+          "fecha",
+          "hora"
+        ],
+        "additionalProperties": true,
+        "examples": [
+          {
+            "id": 123,
+            "fecha": "2026-12-21",
+            "hora": "18:00"
+          }
+        ]
+      },
+      "DisponibilidadDiaria": {
+        "type": "object",
+        "properties": {
+          "fecha": {
+            "type": "string",
+            "format": "date",
+            "description": "Fecha local, AAAA-MM-DD."
+          },
+          "cupos": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Cupos que el frontend interpreta como disponibles."
+          }
+        },
+        "required": [
+          "fecha",
+          "cupos"
+        ],
+        "additionalProperties": true,
+        "examples": [
+          {
+            "fecha": "2026-12-21",
+            "cupos": 5
+          }
+        ]
+      },
+      "Horario": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Identificador numérico inferido del uso en el frontend; no se verificó el tipo contra el JSON real."
+          },
+          "hora": {
+            "type": "string",
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+            "description": "Hora local HH:mm, sin zona en el campo."
+          },
+          "cupos": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Cupos que el frontend interpreta como disponibles."
+          }
+        },
+        "required": [
+          "hora",
+          "cupos"
+        ],
+        "additionalProperties": true,
+        "examples": [
+          {
+            "id": 456,
+            "hora": "18:00",
+            "cupos": 5
+          }
+        ]
+      },
+      "TurnosAFavor": {
+        "type": "object",
+        "properties": {
+          "saldo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Saldo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Puede estar ausente; la interfaz omite el aviso si no hay disponibilidades."
+          }
+        },
+        "additionalProperties": true
+      },
+      "Saldo": {
+        "type": "object",
+        "properties": {
+          "disponibles": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hasta": {
+            "type": "string",
+            "format": "date",
+            "description": "Fecha local, AAAA-MM-DD."
+          }
+        },
+        "additionalProperties": true
+      },
+      "ResumenDePagos": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "number",
+            "description": "Total con el símbolo $ en el portal. No se observó un campo de moneda."
+          },
+          "detalle": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LineaDePago"
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "LineaDePago": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "string"
+          },
+          "periodo": {
+            "type": "string"
+          },
+          "precio": {
+            "type": "number"
+          },
+          "promo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "plan",
+          "periodo",
+          "precio"
+        ],
+        "additionalProperties": true
+      }
+    }
+  },
+  "x-write-policy": {
+    "verification": "Rutas, método y campos comprobados en el código público de la interfaz. No se ejecutaron escrituras ni se verificó la respuesta del servidor.",
+    "after-request": "Confirmar el resultado con GET /api/mis-turnos. Si hay timeout o respuesta ambigua, verificar el estado antes de volver a enviar. No se comprobó idempotencia. Estos dos POST no constituyen una reprogramación atómica."
+  }
+}

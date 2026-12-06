@@ -1,0 +1,164 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
+import { Cause, Effect, Exit } from "effect"
+import { z } from "zod"
+import { IgniteClient, type IgniteClientError } from "./client.ts"
+import { isValidIsoDate } from "./validation.ts"
+
+const READ_ONLY_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true
+} as const
+
+const WRITE_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true
+} as const
+
+const isoDateField = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected date in YYYY-MM-DD format")
+  .refine(isValidIsoDate, "Expected a valid calendar date in YYYY-MM-DD format")
+
+const availabilityInputSchema = z
+  .object({
+    start: isoDateField.describe("First day of the range (YYYY-MM-DD, America/Argentina/Buenos_Aires)."),
+    end: isoDateField.describe("Last day of the range (YYYY-MM-DD, must be >= start).")
+  })
+  .refine(({ start, end }) => end >= start, {
+    message: "end must be on or after start",
+    path: ["end"]
+  })
+
+const scheduleInputSchema = z.object({
+  date: isoDateField.describe("Day to inspect (YYYY-MM-DD, America/Argentina/Buenos_Aires).")
+})
+
+const bookSlotInputSchema = z.object({
+  idTurnoDisponibilidad: z
+    .number()
+    .int()
+    .positive()
+    .describe("Slot ID from list_schedule (positive integer).")
+})
+
+const cancelBookingInputSchema = z.object({
+  idReservaTurno: z
+    .number()
+    .int()
+    .positive()
+    .describe("Booking ID from list_my_bookings, NOT the slot ID from list_schedule (positive integer).")
+})
+
+export type IgniteEffectRunner = <A>(
+  effect: Effect.Effect<A, IgniteClientError, IgniteClient>
+) => Promise<Exit.Exit<A, IgniteClientError>>
+
+const runTool = async (
+  runEffect: IgniteEffectRunner,
+  effect: Effect.Effect<unknown, IgniteClientError, IgniteClient>
+): Promise<CallToolResult> => {
+  const exit = await runEffect(effect)
+  if (Exit.isSuccess(exit)) {
+    return {
+      content: [{ type: "text", text: JSON.stringify(exit.value) }]
+    }
+  }
+  const failure = Cause.findErrorOption(exit.cause)
+  const message = failure._tag === "Some"
+    ? failure.value.message
+    : "Unexpected internal error while querying Ignite."
+  return {
+    isError: true,
+    content: [{ type: "text", text: message }]
+  }
+}
+
+export const createIgniteMcpServer = (runEffect: IgniteEffectRunner): McpServer => {
+  const server = new McpServer({
+    name: "ignite-mcp",
+    version: "0.1.0"
+  })
+
+  server.registerTool(
+    "list_my_bookings",
+    {
+      description:
+        "List upcoming booked classes for the authenticated Ignite Barbell student. Dates and times have no zone and use America/Argentina/Buenos_Aires.",
+      annotations: READ_ONLY_ANNOTATIONS
+    },
+    () => runTool(runEffect, IgniteClient.use((client) => client.listMyBookings))
+  )
+
+  server.registerTool(
+    "get_availability",
+    {
+      description:
+        "Check daily class slot availability across a YYYY-MM-DD date range (America/Argentina/Buenos_Aires).",
+      inputSchema: availabilityInputSchema,
+      annotations: READ_ONLY_ANNOTATIONS
+    },
+    ({ start, end }) => runTool(runEffect, IgniteClient.use((client) => client.getAvailability(start, end)))
+  )
+
+  server.registerTool(
+    "list_schedule",
+    {
+      description:
+        "List class time slots and remaining spots for a single YYYY-MM-DD date (America/Argentina/Buenos_Aires).",
+      inputSchema: scheduleInputSchema,
+      annotations: READ_ONLY_ANNOTATIONS
+    },
+    ({ date }) => runTool(runEffect, IgniteClient.use((client) => client.listSchedule(date)))
+  )
+
+  server.registerTool(
+    "get_makeup_credits",
+    {
+      description:
+        "Check available make-up class credits (turnos a favor) and their expiration date (America/Argentina/Buenos_Aires).",
+      annotations: READ_ONLY_ANNOTATIONS
+    },
+    () => runTool(runEffect, IgniteClient.use((client) => client.getMakeupCredits))
+  )
+
+  server.registerTool(
+    "get_payment_summary",
+    {
+      description:
+        "Read the pending payment summary without initiating any payment.",
+      annotations: READ_ONLY_ANNOTATIONS
+    },
+    () => runTool(runEffect, IgniteClient.use((client) => client.getPaymentSummary))
+  )
+
+  server.registerTool(
+    "book_slot",
+    {
+      description:
+        "Book an available class slot (POST /api/reservar). Changes a real booking and requires explicit user authorization for that exact slot. Pass idTurnoDisponibilidad from list_schedule. Confirms state via GET /api/mis-turnos and never auto-retries after timeout or ambiguous responses.",
+      inputSchema: bookSlotInputSchema,
+      annotations: WRITE_ANNOTATIONS
+    },
+    ({ idTurnoDisponibilidad }) =>
+      runTool(runEffect, IgniteClient.use((client) => client.bookSlot(idTurnoDisponibilidad)))
+  )
+
+  server.registerTool(
+    "cancel_booking",
+    {
+      description:
+        "Cancel an existing booked class (POST /api/cancelar). Changes a real booking and requires explicit user authorization for that exact slot. Pass idReservaTurno from list_my_bookings (NOT the slot ID from list_schedule). Confirms state via GET /api/mis-turnos and never auto-retries after timeout or ambiguous responses.",
+      inputSchema: cancelBookingInputSchema,
+      annotations: WRITE_ANNOTATIONS
+    },
+    ({ idReservaTurno }) =>
+      runTool(runEffect, IgniteClient.use((client) => client.cancelBooking(idReservaTurno)))
+  )
+
+  return server
+}
