@@ -1,6 +1,6 @@
 # Ignite MCP
 
-MCP server for the Ignite Barbell student panel on Gimnasys (`https://gimnasys.com/ignite`), exposing read-only queries (bookings, availability, schedules, make-up credits, payment summary) and two explicit booking-change tools (`book_slot`, `cancel_booking`).
+MCP server for the Ignite Barbell student panel on Gimnasys (`https://gimnasys.com/ignite`), exposing read-only queries (bookings, availability, schedules, make-up credits, payment summary, notifications, gym news) and two explicit booking-change tools (`book_slot`, `cancel_booking`).
 
 ## Problem
 
@@ -8,7 +8,7 @@ The gym panel has no public API. Its frontend calls session-protected JSON route
 
 ## Tools
 
-One stdio MCP server exposing five read-only tools and two booking-change tools:
+One stdio MCP server exposing seven read-only tools and two booking-change tools:
 
 | Tool | Route | Input | Mutates state |
 |------|-------|-------|---------------|
@@ -17,6 +17,8 @@ One stdio MCP server exposing five read-only tools and two booking-change tools:
 | `list_schedule` | `GET /api/horarios` | `date` (`YYYY-MM-DD`) | No |
 | `get_makeup_credits` | `GET /api/turnos-a-favor` | none | No |
 | `get_payment_summary` | `GET /api/pagos/resumen` | none | No |
+| `list_notifications` | `GET /api/notificaciones` | none | No |
+| `list_news` | `GET /noticias` (HTML) | none | No |
 | `book_slot` | `POST /api/reservar` | `idTurnoDisponibilidad` (positive integer from `list_schedule`) | Yes |
 | `cancel_booking` | `POST /api/cancelar` | `idReservaTurno` (positive integer from `list_my_bookings`, **not** the slot ID) | Yes |
 
@@ -38,10 +40,10 @@ One stdio MCP server exposing five read-only tools and two booking-change tools:
 
 ## Session handling
 
-- Login flow: `GET /ignite/login` followed by `POST /ignite/login` (`application/x-www-form-urlencoded` with `username` and `password`). A live read-only probe verified that a successful login returns `302` with `Location: /ignite/dashboard` and sets the `gs_ignite` cookie, which is kept in memory only. (`docs/openapi.json` is kept verbatim as the pre-probe v0.3.0 snapshot; failed login behavior remains unverified and is assumed to redirect back to `/ignite/login`.)
+- Login flow: `GET /ignite/login` followed by `POST /ignite/login` (`application/x-www-form-urlencoded` with `username` and `password`). A live read-only probe verified that a successful login returns `302` with `Location: /ignite/dashboard` and sets the `gs_ignite` cookie, which is kept in memory only. (`docs/openapi.json` v0.4.0 leaves `/login` POST details marked unverified; failed login behavior also remains unverified and is assumed to redirect back to `/ignite/login`.)
 - Requests use `redirect: "manual"`. On API calls, a same-origin `302` to `/ignite/login` (or a non-JSON response on GETs) triggers one re-login and one retry, then fails with a clear error.
-- `Content-Type` must be JSON before parsing GET responses. Parsed JSON is passed through with unknown fields preserved (live verification observed `total` as an integer and an extra `rechazado` field on `/api/pagos/resumen`).
-- Dates and times carry no timezone; interpret them as `America/Argentina/Buenos_Aires`.
+- `Content-Type` must be JSON before parsing JSON GET responses (`list_news` checks `text/html` and parses the `.news-hero` / `.news-card` blocks from `/noticias` because Gimnasys has no `/api/noticias` JSON route). Parsed JSON is passed through with unknown fields preserved (live verification observed `total` as an integer and an extra `rechazado` field on `/api/pagos/resumen`).
+- Booking dates and times carry no timezone (interpret as `America/Argentina/Buenos_Aires`); `list_notifications` timestamps (`fecha_creacion`) are UTC.
 - Credentials and cookies are never written to config files, argv, logs, or tool output.
 
 ## Install

@@ -137,6 +137,26 @@ export const createIgniteMcpServer = (runEffect: IgniteEffectRunner): McpServer 
   )
 
   server.registerTool(
+    "list_notifications",
+    {
+      description:
+        "List account notifications and announcements (GET /api/notificaciones), including unread count (noLeidas) and items. Timestamps (fecha_creacion) are UTC.",
+      annotations: READ_ONLY_ANNOTATIONS
+    },
+    () => runTool(runEffect, IgniteClient.use((client) => client.listNotifications))
+  )
+
+  server.registerTool(
+    "list_news",
+    {
+      description:
+        "Read gym news and announcements parsed from the server-rendered /noticias page (title, body, tag, date, image, featured).",
+      annotations: READ_ONLY_ANNOTATIONS
+    },
+    () => runTool(runEffect, IgniteClient.use((client) => client.listNews))
+  )
+
+  server.registerTool(
     "book_slot",
     {
       description:
