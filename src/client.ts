@@ -6,6 +6,7 @@ import {
   HttpClientRequest,
   type HttpClientResponse
 } from "effect/http"
+import { type NewsItem, isLoginFormHtml, parseNewsHtml } from "./news.ts"
 import { decodeDateRange, decodeIsoDate, decodePositiveInt } from "./validation.ts"
 
 export const DEFAULT_BASE_URL = "https://gimnasys.com/ignite"
@@ -81,6 +82,9 @@ type PostAttempt =
 
 const isJsonContentType = (contentType: string | undefined): boolean =>
   contentType !== undefined && /^application\/(?:[\w.+-]+\+)?json(?:\s*;|$)/i.test(contentType.trim())
+
+const isHtmlContentType = (contentType: string | undefined): boolean =>
+  contentType !== undefined && /^text\/html(?:\s*;|$)/i.test(contentType.trim())
 
 const normalizeBaseUrl = (
   raw: string
@@ -205,6 +209,8 @@ export class IgniteClient extends Context.Service<IgniteClient, {
   listSchedule(date: string): Effect.Effect<unknown, IgniteClientError>
   readonly getMakeupCredits: Effect.Effect<unknown, IgniteClientError>
   readonly getPaymentSummary: Effect.Effect<unknown, IgniteClientError>
+  readonly listNotifications: Effect.Effect<unknown, IgniteClientError>
+  readonly listNews: Effect.Effect<ReadonlyArray<NewsItem>, IgniteClientError>
   bookSlot(idTurnoDisponibilidad: number): Effect.Effect<WriteResult, IgniteClientError>
   cancelBooking(idReservaTurno: number): Effect.Effect<WriteResult, IgniteClientError>
 }>()("ignite-mcp/IgniteClient") {
@@ -463,6 +469,99 @@ export class IgniteClient extends Context.Service<IgniteClient, {
           })
         })
 
+        const sendHtmlOnce = (
+          state: SessionState,
+          path: string
+        ): Effect.Effect<
+          | { readonly _tag: "ok"; readonly html: string }
+          | { readonly _tag: "expired"; readonly reason: "redirect" | "login-page" },
+          IgniteApiError
+        > =>
+          Effect.gen(function*() {
+            let req = HttpClientRequest.get(path).pipe(HttpClientRequest.setHeader("accept", "text/html"))
+            if (state.mode === "cookie") {
+              req = HttpClientRequest.setHeader(req, "cookie", Redacted.value(state.cookie))
+            }
+
+            const client = state.mode === "cookie" ? baseHttp : loginHttp
+            const res = yield* client.execute(req).pipe(
+              Effect.timeoutOption(requestTimeoutMs),
+              Effect.mapError(() => new IgniteApiError({ message: `Network error while requesting ${path}.` })),
+              Effect.flatMap(
+                Option.match({
+                  onNone: () => Effect.fail(new IgniteApiError({ message: `Timed out while requesting ${path}.` })),
+                  onSome: Effect.succeed
+                })
+              )
+            )
+
+            if (isLoginRedirect(res.status, res.headers["location"])) {
+              yield* drainBody(res)
+              return { _tag: "expired", reason: "redirect" } as const
+            }
+
+            if (res.status < 200 || res.status >= 300) {
+              yield* drainBody(res)
+              return yield* new IgniteApiError({
+                message: `Unexpected HTTP ${res.status} from ${path}.`
+              })
+            }
+
+            const contentType = res.headers["content-type"]
+            if (!isHtmlContentType(contentType)) {
+              yield* drainBody(res)
+              return yield* new IgniteApiError({
+                message: `Expected HTML response from ${path}, got ${contentType ?? "missing"}.`
+              })
+            }
+
+            const html = yield* res.text.pipe(
+              Effect.timeoutOption(requestTimeoutMs),
+              Effect.mapError(() => new IgniteApiError({ message: `Failed to read response body from ${path}.` })),
+              Effect.flatMap(
+                Option.match({
+                  onNone: () => Effect.fail(new IgniteApiError({ message: `Timed out reading response from ${path}.` })),
+                  onSome: Effect.succeed
+                })
+              )
+            )
+
+            if (isLoginFormHtml(html)) {
+              return { _tag: "expired", reason: "login-page" } as const
+            }
+
+            return { _tag: "ok", html } as const
+          })
+
+        const getHtml = Effect.fn("IgniteClient.getHtml")(function*(
+          path: string
+        ): Effect.fn.Return<string, IgniteAuthError | IgniteApiError> {
+          let state = yield* Ref.get(sessionRef)
+          if (state.mode === "login" && !state.authenticated) {
+            state = yield* performLogin(state.generation)
+          }
+
+          const first = yield* sendHtmlOnce(state, path)
+          if (first._tag === "ok") {
+            return first.html
+          }
+
+          if (!hasCredentials) {
+            return yield* new IgniteAuthError({
+              message: "Session expired; copy a fresh IGNITE_SESSION_COOKIE from your browser."
+            })
+          }
+
+          const refreshedState = yield* performLogin(state.generation)
+          const second = yield* sendHtmlOnce(refreshedState, path)
+          if (second._tag === "ok") {
+            return second.html
+          }
+          return yield* new IgniteAuthError({
+            message: `Session expired on ${path} after re-login.`
+          })
+        })
+
         const sendPostOnce = (
           state: SessionState,
           path: string,
@@ -675,6 +774,10 @@ export class IgniteClient extends Context.Service<IgniteClient, {
 
         const getMakeupCredits = getJson("/api/turnos-a-favor")
         const getPaymentSummary = getJson("/api/pagos/resumen")
+        const listNotifications = getJson("/api/notificaciones")
+        const listNews = getHtml("/noticias").pipe(
+          Effect.map((html) => parseNewsHtml(html, baseOrigin))
+        )
 
         const bookSlot = Effect.fn("IgniteClient.bookSlot")(function*(idTurnoDisponibilidad: number) {
           const id = yield* decodePositiveInt(idTurnoDisponibilidad).pipe(
@@ -708,6 +811,8 @@ export class IgniteClient extends Context.Service<IgniteClient, {
           listSchedule,
           getMakeupCredits,
           getPaymentSummary,
+          listNotifications,
+          listNews,
           bookSlot,
           cancelBooking
         })

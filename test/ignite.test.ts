@@ -14,6 +14,7 @@ import {
   type IgniteClientError
 } from "../src/client.ts"
 import { createIgniteMcpServer } from "../src/server.ts"
+import { parseNewsHtml } from "../src/news.ts"
 
 interface RecordedRequest {
   readonly method: string
@@ -185,6 +186,56 @@ const startFakeIgniteServer = async (options: FakeServerOptions = {}) => {
       return
     }
 
+    if (recorded.method === "GET" && recorded.path === "/ignite/api/notificaciones") {
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" })
+      res.end(
+        JSON.stringify({
+          noLeidas: 1,
+          items: [
+            {
+              id_notificacion: 77,
+              tipo: "noticia",
+              titulo: "Horario de feriado",
+              mensaje: "El viernes abrimos de 9 a 14.",
+              icono: "📣",
+              link: "/noticias",
+              leida: 0,
+              fecha_creacion: "2026-12-06 15:00:00",
+              extraNotifField: true
+            }
+          ]
+        })
+      )
+      return
+    }
+
+    if (recorded.method === "GET" && recorded.path === "/ignite/noticias") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      res.end(`<!doctype html><html><body><main role="main"><div class="ignite-page">
+        <div class="ignite-page-header"><div><h4>Noticias</h4><span class="subtitle">Novedades</span></div></div>
+        <div class="news-hero">
+          <div class="news-hero-img" style="background-image:url('/ignite/uploads/noticias/hero.jpg')"></div>
+          <div class="news-hero-body">
+            <span class="news-tag">Destacado</span>
+            <h2>Feriado &amp; horarios</h2>
+            <p>Abrimos de 9 a 14.<br>Reserv&aacute; tu lugar.</p>
+            <div class="news-date mt-3">06/12/2026</div>
+          </div>
+        </div>
+        <div class="news-grid">
+          <div class="news-card">
+            <div class="news-img" style="background-image:url('/img/logo.JPG')"><span class="news-tag">Evento</span></div>
+            <div class="news-body">
+              <h5>Torneo interno &#35;1</h5>
+              <p>Inscripci&#xF3;n abierta toda la semana.</p>
+              <div class="news-date">01/12/2026</div>
+            </div>
+          </div>
+        </div>
+      </div></main></body></html>`)
+      return
+    }
+
     if (recorded.method === "POST" && recorded.path === "/ignite/api/reservar") {
       const payload = JSON.parse(body) as { idTurnoDisponibilidad?: number }
       const slotId = payload.idTurnoDisponibilidad
@@ -287,6 +338,45 @@ describe("IgniteClient session and read routes", () => {
         rechazado: null,
         detalle: [{ plan: "Full", periodo: "2026-12", precio: 50000, promo: null }]
       })
+
+      const notifications = await runtime.runPromise(IgniteClient.use((c) => c.listNotifications))
+      assert.deepEqual(notifications, {
+        noLeidas: 1,
+        items: [
+          {
+            id_notificacion: 77,
+            tipo: "noticia",
+            titulo: "Horario de feriado",
+            mensaje: "El viernes abrimos de 9 a 14.",
+            icono: "📣",
+            link: "/noticias",
+            leida: 0,
+            fecha_creacion: "2026-12-06 15:00:00",
+            extraNotifField: true
+          }
+        ]
+      })
+
+      const news = await runtime.runPromise(IgniteClient.use((c) => c.listNews))
+      const origin = new URL(fake.baseUrl).origin
+      assert.deepEqual(news, [
+        {
+          title: "Feriado & horarios",
+          body: "Abrimos de 9 a 14.\nReservá tu lugar.",
+          tag: "Destacado",
+          date: "06/12/2026",
+          image: `${origin}/ignite/uploads/noticias/hero.jpg`,
+          featured: true
+        },
+        {
+          title: "Torneo interno #1",
+          body: "Inscripción abierta toda la semana.",
+          tag: "Evento",
+          date: "01/12/2026",
+          image: `${origin}/img/logo.JPG`,
+          featured: false
+        }
+      ])
 
       const loginGets = fake.state.requests.filter((r) => r.method === "GET" && r.path === "/ignite/login")
       const loginPosts = fake.state.requests.filter((r) => r.method === "POST" && r.path === "/ignite/login")
@@ -416,6 +506,68 @@ describe("IgniteClient session and read routes", () => {
       assert.equal(fake.state.requests.filter((r) => r.path === "/ignite/login").length, 0)
     } finally {
       await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("re-logs in once on /noticias 302 expiry and handles empty news and non-HTML errors", async () => {
+    const fake = await startFakeIgniteServer()
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+
+    try {
+      await runtime.runPromise(IgniteClient.use((c) => c.listNews))
+      fake.state.validSessions.clear()
+
+      const newsAfterRelogin = await runtime.runPromise(IgniteClient.use((c) => c.listNews))
+      assert.equal(newsAfterRelogin.length, 2)
+      const loginPosts = fake.state.requests.filter((r) => r.method === "POST" && r.path === "/ignite/login")
+      assert.equal(loginPosts.length, 2)
+
+      assert.deepEqual(parseNewsHtml('<main><div class="ignite-page"><p>Sin noticias</p></div></main>'), [])
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("fails clearly on /noticias expiry in cookie-only mode and on non-HTML responses", async () => {
+    const fake = await startFakeIgniteServer({
+      validSessions: new Set(["cookie-ok"]),
+      onApiRequest: (req, res) => {
+        if (req.path === "/ignite/noticias" && req.cookie === "gs_ignite=non-html") {
+          res.writeHead(200, { "content-type": "text/plain" })
+          res.end("plain text")
+          return true
+        }
+        return false
+      }
+    })
+    const expiredRuntime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      sessionCookie: Redacted.make("gs_ignite=expired")
+    })
+    const nonHtmlRuntime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      sessionCookie: Redacted.make("gs_ignite=non-html")
+    })
+
+    try {
+      const expiredExit = await expiredRuntime.runPromiseExit(IgniteClient.use((c) => c.listNews))
+      const expiredErr = expectFailure(expiredExit)
+      assert.equal(expiredErr._tag, "IgniteAuthError")
+      assert.match(expiredErr.message, /IGNITE_SESSION_COOKIE/)
+
+      const nonHtmlExit = await nonHtmlRuntime.runPromiseExit(IgniteClient.use((c) => c.listNews))
+      const nonHtmlErr = expectFailure(nonHtmlExit)
+      assert.equal(nonHtmlErr._tag, "IgniteApiError")
+      assert.match(nonHtmlErr.message, /Expected HTML response/i)
+    } finally {
+      await expiredRuntime.dispose()
+      await nonHtmlRuntime.dispose()
       await fake.close()
     }
   })
@@ -761,7 +913,7 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
 })
 
 describe("MCP server tools and input validation", () => {
-  it("exposes all 7 tools with expected annotations and validates date and id inputs", async () => {
+  it("exposes all 9 tools with expected annotations and validates date and id inputs", async () => {
     const fake = await startFakeIgniteServer()
     const runtime = makeRuntime({
       baseUrl: fake.baseUrl,
@@ -784,6 +936,8 @@ describe("MCP server tools and input validation", () => {
         "get_makeup_credits",
         "get_payment_summary",
         "list_my_bookings",
+        "list_news",
+        "list_notifications",
         "list_schedule"
       ])
 
@@ -792,7 +946,9 @@ describe("MCP server tools and input validation", () => {
         "get_availability",
         "list_schedule",
         "get_makeup_credits",
-        "get_payment_summary"
+        "get_payment_summary",
+        "list_notifications",
+        "list_news"
       ]) {
         assert.equal(byName.get(ro)?.annotations?.readOnlyHint, true)
         assert.equal(byName.get(ro)?.annotations?.destructiveHint, false)

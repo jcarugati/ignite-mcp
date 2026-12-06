@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Gimnasys / Ignite Barbell • API interna de consulta",
-    "version": "0.3.0",
-    "description": "Especificación no oficial del inicio de sesión y de las consultas del panel de alumnos de Ignite Barbell, más dos operaciones que cambian turnos. Verificación: 6 de diciembre de 2026. Los esquemas describen lo observado en el frontend. Los POST de reserva y cancelación no se ejecutaron. No incluye pagos, cambios de perfil ni funciones de administración."
+    "version": "0.4.0",
+    "description": "Especificación no oficial del inicio de sesión, las consultas de turnos, pagos, avisos y noticias del panel de alumnos de Ignite Barbell, más dos operaciones que cambian turnos. Verificación: 6 de diciembre de 2026. Los esquemas describen lo observado en el frontend y en pruebas de solo lectura. Los POST de reserva y cancelación no se ejecutaron. No incluye pagos, cambios de perfil ni funciones de administración."
   },
   "servers": [
     {
@@ -20,6 +20,9 @@
     },
     {
       "name": "Cuenta"
+    },
+    {
+      "name": "Notificaciones"
     },
     {
       "name": "Cambios de turnos",
@@ -290,6 +293,71 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ResumenDePagos"
+                }
+              }
+            }
+          },
+          "302": {
+            "$ref": "#/components/responses/InicioDeSesion"
+          },
+          "default": {
+            "description": "Otros códigos y cuerpos de error no verificados."
+          }
+        }
+      }
+    },
+    "/api/notificaciones": {
+      "get": {
+        "operationId": "listarNotificaciones",
+        "summary": "Listar avisos y notificaciones de la cuenta",
+        "description": "Devuelve el contador de avisos sin leer y la lista de notificaciones (incluye avisos generados a partir de noticias y rechazos). El campo fecha_creacion viene en UTC.",
+        "tags": [
+          "Notificaciones"
+        ],
+        "x-evidencia": {
+          "frontend": "Identificado en el JavaScript público de Gimnasys.",
+          "sinSesion": "HTTP 302 a /ignite/login observado.",
+          "conSesion": "HTTP 200 application/json verificado en prueba de solo lectura."
+        },
+        "responses": {
+          "200": {
+            "description": "Contador de no leídas y lista de notificaciones.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListaDeNotificaciones"
+                }
+              }
+            }
+          },
+          "302": {
+            "$ref": "#/components/responses/InicioDeSesion"
+          },
+          "default": {
+            "description": "Otros códigos y cuerpos de error no verificados."
+          }
+        }
+      }
+    },
+    "/noticias": {
+      "get": {
+        "operationId": "verNoticias",
+        "summary": "Obtener la página HTML de noticias y anuncios del gimnasio",
+        "description": "No existe un endpoint JSON /api/noticias (devuelve 404). Las noticias se renderizan en servidor como HTML con un bloque destacado .news-hero (opcional) y tarjetas .news-card dentro de .news-grid.",
+        "tags": [
+          "Notificaciones"
+        ],
+        "x-evidencia": {
+          "sinSesion": "HTTP 302 a /ignite/login observado.",
+          "conSesion": "HTTP 200 text/html verificado en prueba de solo lectura (.news-hero y .news-card)."
+        },
+        "responses": {
+          "200": {
+            "description": "Página HTML con noticias del gimnasio.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -582,6 +650,69 @@
           "plan",
           "periodo",
           "precio"
+        ],
+        "additionalProperties": true
+      },
+      "ListaDeNotificaciones": {
+        "type": "object",
+        "properties": {
+          "noLeidas": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Cantidad de avisos sin leer."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Notificacion"
+            }
+          }
+        },
+        "required": [
+          "noLeidas",
+          "items"
+        ],
+        "additionalProperties": true
+      },
+      "Notificacion": {
+        "type": "object",
+        "properties": {
+          "id_notificacion": {
+            "type": "integer"
+          },
+          "tipo": {
+            "type": "string"
+          },
+          "titulo": {
+            "type": "string"
+          },
+          "mensaje": {
+            "type": "string"
+          },
+          "icono": {
+            "type": "string"
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "leida": {
+            "type": "integer",
+            "description": "0 si no fue leída, 1 si ya fue leída."
+          },
+          "fecha_creacion": {
+            "type": "string",
+            "description": "Timestamp UTC de SQLite (YYYY-MM-DD HH:mm:ss)."
+          }
+        },
+        "required": [
+          "id_notificacion",
+          "titulo",
+          "mensaje",
+          "leida",
+          "fecha_creacion"
         ],
         "additionalProperties": true
       }
