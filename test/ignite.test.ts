@@ -8,6 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { Cause, Exit, ManagedRuntime, Redacted } from "effect"
+import mcpEndpoint, { createMcpHttpHandler } from "../api/mcp.ts"
 import {
   IgniteClient,
   type IgniteClientConfig,
@@ -1172,6 +1173,215 @@ describe("stdio MCP entrypoint (dist/index.js)", () => {
       assert.doesNotMatch(stderrText, /stdio-user|quotes/)
     } finally {
       await client.close()
+      await fake.close()
+    }
+  })
+})
+
+describe("Vercel Streamable HTTP handler (api/mcp.ts)", () => {
+  const mcpPost = (body: unknown, authHeader?: string): Request =>
+    new Request("https://ignite-mcp.vercel.app/api/mcp", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(authHeader !== undefined ? { authorization: authHeader } : {})
+      },
+      body: JSON.stringify(body)
+    })
+
+  it("fails closed with 500 when MCP_AUTH_TOKEN is unset or blank", async () => {
+    for (const token of [undefined, "", "   "]) {
+      const handler = createMcpHttpHandler({ getAuthToken: () => token })
+      const res = await handler(
+        mcpPost({ jsonrpc: "2.0", id: 1, method: "tools/list" }, "Bearer anything")
+      )
+      assert.equal(res.status, 500)
+    }
+  })
+
+  it("returns 401 when Authorization header is missing, malformed, or wrong", async () => {
+    const handler = createMcpHttpHandler({ getAuthToken: () => "expected-secret-token" })
+
+    const cases = [undefined, "", "Basic dXNlcjpwYXNz", "Bearer wrong-token", "Bearer expected-secret-token extra"]
+    for (const auth of cases) {
+      const res = await handler(mcpPost({ jsonrpc: "2.0", id: 1, method: "tools/list" }, auth))
+      assert.equal(res.status, 401)
+      assert.equal(res.headers.get("www-authenticate"), "Bearer")
+      const text = await res.text()
+      assert.doesNotMatch(text, /expected-secret-token/)
+    }
+  })
+
+  it("returns 405 for non-POST requests after authentication", async () => {
+    const handler = createMcpHttpHandler({ getAuthToken: () => "expected-secret-token" })
+    const res = await handler(
+      new Request("https://ignite-mcp.vercel.app/api/mcp", {
+        method: "GET",
+        headers: {
+          accept: "text/event-stream",
+          authorization: "Bearer expected-secret-token"
+        }
+      })
+    )
+    assert.equal(res.status, 405)
+    assert.equal(res.headers.get("allow"), "POST")
+  })
+
+  it("handles initialize, tools/list, and warm-session tool calls with valid Bearer token", async () => {
+    const fake = await startFakeIgniteServer()
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+    const handler = createMcpHttpHandler({
+      getAuthToken: () => "expected-secret-token",
+      getRuntime: () => runtime
+    })
+
+    try {
+      const initRes = await handler(
+        mcpPost(
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-03-26",
+              capabilities: {},
+              clientInfo: { name: "http-test-client", version: "0.1.0" }
+            }
+          },
+          "Bearer expected-secret-token"
+        )
+      )
+      assert.equal(initRes.status, 200)
+      const initJson = (await initRes.json()) as { result?: { serverInfo?: { name?: string } } }
+      assert.equal(initJson.result?.serverInfo?.name, "ignite-mcp")
+
+      const listRes = await handler(
+        mcpPost({ jsonrpc: "2.0", id: 2, method: "tools/list" }, "Bearer expected-secret-token")
+      )
+      assert.equal(listRes.status, 200)
+      const listJson = (await listRes.json()) as { result?: { tools?: Array<{ name: string }> } }
+      const toolNames = (listJson.result?.tools ?? []).map((t) => t.name).sort()
+      assert.deepEqual(toolNames, [
+        "book_slot",
+        "cancel_booking",
+        "get_availability",
+        "get_makeup_credits",
+        "get_payment_summary",
+        "list_my_bookings",
+        "list_news",
+        "list_notifications",
+        "list_schedule"
+      ])
+
+      // Call two tools across separate stateless HTTP requests and confirm the warm runtime reuses gs_ignite.
+      const call1 = await handler(
+        mcpPost(
+          {
+            jsonrpc: "2.0",
+            id: 3,
+            method: "tools/call",
+            params: { name: "list_schedule", arguments: { date: "2026-12-21" } }
+          },
+          "Bearer expected-secret-token"
+        )
+      )
+      assert.equal(call1.status, 200)
+      const call1Json = (await call1.json()) as { result?: unknown }
+      assert.deepEqual(JSON.parse(firstTextContent(call1Json.result)), [
+        { id: 456, hora: "19:00", cupos: 3, fechaSolicitada: "2026-12-21" }
+      ])
+
+      const call2 = await handler(
+        mcpPost(
+          {
+            jsonrpc: "2.0",
+            id: 4,
+            method: "tools/call",
+            params: { name: "get_payment_summary", arguments: {} }
+          },
+          "Bearer expected-secret-token"
+        )
+      )
+      assert.equal(call2.status, 200)
+      const call2Json = (await call2.json()) as { result?: unknown }
+      assert.equal((JSON.parse(firstTextContent(call2Json.result)) as { total: number }).total, 50000)
+
+      const loginPosts = fake.state.requests.filter((r) => r.method === "POST" && r.path === "/ignite/login")
+      assert.equal(loginPosts.length, 1, "warm serverless runtime should reuse gs_ignite across requests")
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("reuses the module-scope runtime across requests through the default fetch export", async () => {
+    const fake = await startFakeIgniteServer()
+    const envKeys = [
+      "MCP_AUTH_TOKEN",
+      "IGNITE_BASE_URL",
+      "IGNITE_USERNAME",
+      "IGNITE_PASSWORD",
+      "IGNITE_SESSION_COOKIE"
+    ] as const
+    const previous = new Map<string, string | undefined>(envKeys.map((k) => [k, process.env[k]]))
+
+    process.env["MCP_AUTH_TOKEN"] = "default-export-token"
+    process.env["IGNITE_BASE_URL"] = fake.baseUrl
+    process.env["IGNITE_USERNAME"] = "student@example.com"
+    process.env["IGNITE_PASSWORD"] = "s3cr3t! $pass"
+    delete process.env["IGNITE_SESSION_COOKIE"]
+
+    try {
+      const first = await mcpEndpoint.fetch(
+        mcpPost(
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "list_schedule", arguments: { date: "2026-12-21" } }
+          },
+          "Bearer default-export-token"
+        )
+      )
+      assert.equal(first.status, 200)
+      const firstJson = (await first.json()) as { result?: { isError?: boolean } }
+      assert.notEqual(firstJson.result?.isError, true)
+      assert.deepEqual(JSON.parse(firstTextContent(firstJson.result)), [
+        { id: 456, hora: "19:00", cupos: 3, fechaSolicitada: "2026-12-21" }
+      ])
+
+      const second = await mcpEndpoint.fetch(
+        mcpPost(
+          {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "get_payment_summary", arguments: {} }
+          },
+          "Bearer default-export-token"
+        )
+      )
+      assert.equal(second.status, 200)
+      const secondJson = (await second.json()) as { result?: { isError?: boolean } }
+      assert.notEqual(secondJson.result?.isError, true)
+      assert.equal((JSON.parse(firstTextContent(secondJson.result)) as { total: number }).total, 50000)
+
+      const loginPosts = fake.state.requests.filter((r) => r.method === "POST" && r.path === "/ignite/login")
+      assert.equal(loginPosts.length, 1)
+    } finally {
+      for (const key of envKeys) {
+        const prev = previous.get(key)
+        if (prev === undefined) {
+          delete process.env[key]
+        } else {
+          process.env[key] = prev
+        }
+      }
       await fake.close()
     }
   })
