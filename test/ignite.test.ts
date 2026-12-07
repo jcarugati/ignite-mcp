@@ -1321,13 +1321,20 @@ describe("Vercel Streamable HTTP handler (api/mcp.ts)", () => {
 
   it("reuses the module-scope runtime across requests through the default fetch export", async () => {
     const fake = await startFakeIgniteServer()
-    const envKeys = ["MCP_AUTH_TOKEN", "IGNITE_BASE_URL", "IGNITE_USERNAME", "IGNITE_PASSWORD"] as const
+    const envKeys = [
+      "MCP_AUTH_TOKEN",
+      "IGNITE_BASE_URL",
+      "IGNITE_USERNAME",
+      "IGNITE_PASSWORD",
+      "IGNITE_SESSION_COOKIE"
+    ] as const
     const previous = new Map<string, string | undefined>(envKeys.map((k) => [k, process.env[k]]))
 
     process.env["MCP_AUTH_TOKEN"] = "default-export-token"
     process.env["IGNITE_BASE_URL"] = fake.baseUrl
     process.env["IGNITE_USERNAME"] = "student@example.com"
     process.env["IGNITE_PASSWORD"] = "s3cr3t! $pass"
+    delete process.env["IGNITE_SESSION_COOKIE"]
 
     try {
       const first = await mcpEndpoint.fetch(
@@ -1342,6 +1349,11 @@ describe("Vercel Streamable HTTP handler (api/mcp.ts)", () => {
         )
       )
       assert.equal(first.status, 200)
+      const firstJson = (await first.json()) as { result?: { isError?: boolean } }
+      assert.notEqual(firstJson.result?.isError, true)
+      assert.deepEqual(JSON.parse(firstTextContent(firstJson.result)), [
+        { id: 456, hora: "19:00", cupos: 3, fechaSolicitada: "2026-12-21" }
+      ])
 
       const second = await mcpEndpoint.fetch(
         mcpPost(
@@ -1355,7 +1367,8 @@ describe("Vercel Streamable HTTP handler (api/mcp.ts)", () => {
         )
       )
       assert.equal(second.status, 200)
-      const secondJson = (await second.json()) as { result?: unknown }
+      const secondJson = (await second.json()) as { result?: { isError?: boolean } }
+      assert.notEqual(secondJson.result?.isError, true)
       assert.equal((JSON.parse(firstTextContent(secondJson.result)) as { total: number }).total, 50000)
 
       const loginPosts = fake.state.requests.filter((r) => r.method === "POST" && r.path === "/ignite/login")
