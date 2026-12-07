@@ -89,6 +89,37 @@ Configure your MCP client to spawn `node /path/to/ignite-mcp/dist/index.js` over
 }
 ```
 
+## Deploy on Vercel
+
+The repository includes a stateless Streamable HTTP endpoint at `api/mcp.ts` for hosting on Vercel Functions (Node.js runtime) while keeping the local stdio entrypoint (`dist/index.js`) working.
+
+1. **Import the repository** in Vercel (Node.js 24+/26 runtime; `vercel.json` runs `npm run typecheck && npm run build`).
+2. **Set sensitive environment variables** (Production and Preview):
+   - `IGNITE_USERNAME` — Ignite Barbell username
+   - `IGNITE_PASSWORD` — Ignite Barbell password
+   - `MCP_AUTH_TOKEN` — high-entropy Bearer token required by `/api/mcp` (fails closed with HTTP `500` if unset; requests without a matching `Authorization: Bearer <token>` receive HTTP `401`)
+3. **Session behavior**: warm instances keep the in-memory `gs_ignite` cookie at module scope and reuse it across requests; cold starts re-login automatically.
+
+### Remote MCP client configuration (Streamable HTTP)
+
+Export your Bearer token into `IGNITE_MCP_TOKEN` (from your shell or secret manager; never commit it in plaintext config files) and point your MCP client at the remote URL:
+
+```json
+{
+  "mcpServers": {
+    "ignite": {
+      "type": "http",
+      "url": "https://ignite-mcp.vercel.app/api/mcp",
+      "headers": {
+        "Authorization": "Bearer ${IGNITE_MCP_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+(If you deploy your own copy, replace `https://ignite-mcp.vercel.app/api/mcp` with your deployment URL.)
+
 ## Getting the session cookie (`IGNITE_SESSION_COOKIE`)
 
 Gimnasys issues **no Bearer or JSON token**; the authenticated session is the `gs_ignite` cookie set by the web login form.
