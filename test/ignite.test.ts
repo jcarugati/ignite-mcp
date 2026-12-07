@@ -1467,13 +1467,15 @@ describe("Public docs endpoint (api/docs.ts)", () => {
     assert.equal(postRes.status, 405)
     assert.equal(postRes.headers.get("allow"), "GET, HEAD")
 
-    const qRes = docsEndpoint.fetch(
-      new Request("https://ignite-mcp.vercel.app/docs", {
-        method: "GET",
-        headers: { accept: "application/json;q=1, text/html;q=0" }
-      })
-    )
-    assert.equal(qRes.status, 200)
-    assert.match(qRes.headers.get("content-type") ?? "", /^application\/json/i)
+    for (const accept of ["application/json;q=1, text/html;q=0", "text/html;q=0, application/*;q=1"]) {
+      const qRes = docsEndpoint.fetch(
+        new Request("https://ignite-mcp.vercel.app/docs", {
+          method: "GET",
+          headers: { accept }
+        })
+      )
+      assert.equal(qRes.status, 200)
+      assert.match(qRes.headers.get("content-type") ?? "", /^application\/json/i)
+    }
   })
 })

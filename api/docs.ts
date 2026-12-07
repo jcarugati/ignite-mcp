@@ -226,10 +226,15 @@ const buildDocsHtml = (origin: string): string => {
 }
 
 const acceptQuality = (accept: string, target: string): number => {
-  let best = -1
+  const [targetType] = target.split("/")
+  let bestSpecificity = 0
+  let bestQ = -1
   for (const part of accept.split(",")) {
-    const [rawType, ...params] = part.trim().toLowerCase().split(";")
-    if (rawType?.trim() !== target) continue
+    const [rawRange, ...params] = part.trim().toLowerCase().split(";")
+    const range = rawRange?.trim()
+    const specificity =
+      range === target ? 3 : range === `${targetType}/*` ? 2 : range === "*/*" ? 1 : 0
+    if (specificity === 0) continue
     let q = 1
     for (const param of params) {
       const [key, val] = param.trim().split("=")
@@ -238,9 +243,12 @@ const acceptQuality = (accept: string, target: string): number => {
         q = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0
       }
     }
-    if (q > best) best = q
+    if (specificity > bestSpecificity || (specificity === bestSpecificity && q > bestQ)) {
+      bestSpecificity = specificity
+      bestQ = q
+    }
   }
-  return best
+  return bestQ
 }
 
 const wantsJson = (request: Request, url: URL): boolean => {
