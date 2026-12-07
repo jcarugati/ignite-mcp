@@ -93,6 +93,8 @@ Configure your MCP client to spawn `node /path/to/ignite-mcp/dist/index.js` over
 
 The repository includes a stateless Streamable HTTP endpoint at `api/mcp.ts` for hosting on Vercel Functions (Node.js runtime) while keeping the local stdio entrypoint (`dist/index.js`) working.
 
+- **Single-user / static Bearer auth (no OAuth)**: each Vercel deployment serves the single Ignite account configured in its environment variables and does not implement interactive OAuth login. Opening `/api/mcp` in a browser returns `401 Unauthorized` by design; other users should deploy their own Vercel instance or run the server locally over stdio.
+
 1. **Import the repository** in Vercel (Node.js 24+/26 runtime; `vercel.json` runs `npm run typecheck && npm run build`).
 2. **Set sensitive environment variables** (Production and Preview):
    - `IGNITE_USERNAME` — Ignite Barbell username
@@ -119,6 +121,16 @@ Export your Bearer token into `IGNITE_MCP_TOKEN` (from your shell or secret mana
 ```
 
 (If you deploy your own copy, replace `https://ignite-mcp.vercel.app/api/mcp` with your deployment URL.)
+
+Direct HTTP requests to `POST /api/mcp` require `Authorization: Bearer <token>`, `Content-Type: application/json`, and `Accept: application/json, text/event-stream` (authenticated non-`POST` methods return `405`):
+
+```bash
+curl -sS https://ignite-mcp.vercel.app/api/mcp \
+  -H "Authorization: Bearer ${IGNITE_MCP_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
 
 ## Getting the session cookie (`IGNITE_SESSION_COOKIE`)
 
