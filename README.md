@@ -122,7 +122,7 @@ Export your Bearer token into `IGNITE_MCP_TOKEN` (from your shell or secret mana
 
 (If you deploy your own copy, replace `https://ignite-mcp.vercel.app/api/mcp` with your deployment URL.)
 
-Direct HTTP requests to `POST /api/mcp` require `Authorization: Bearer <token>`, `Content-Type: application/json`, and `Accept: application/json, text/event-stream` (non-`POST` methods return `405`):
+Direct HTTP requests to `POST /api/mcp` require `Authorization: Bearer <token>`, `Content-Type: application/json`, and `Accept: application/json, text/event-stream` (authenticated non-`POST` methods return `405`):
 
 ```bash
 curl -sS https://ignite-mcp.vercel.app/api/mcp \
