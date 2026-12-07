@@ -96,7 +96,7 @@ const buildDocsJson = (origin: string) => ({
     oauth: false,
     header: "Authorization: Bearer <MCP_AUTH_TOKEN>",
     notes:
-      "Unauthenticated requests return 401. Authenticated non-POST requests return 405. Deploy your own copy or run locally over stdio to use your own Ignite account."
+      "Fails closed with 500 if MCP_AUTH_TOKEN is unset; otherwise unauthenticated requests return 401 and authenticated non-POST requests return 405. Deploy your own copy or run locally over stdio to use your own Ignite account."
   },
   requiredHeaders: {
     Authorization: "Bearer <MCP_AUTH_TOKEN>",
@@ -194,7 +194,7 @@ const buildDocsHtml = (origin: string): string => {
     <h2>Endpoint &amp; Authentication</h2>
     <div class="box">
       <p style="margin:0 0 0.5rem"><strong>MCP Endpoint:</strong> <code>POST ${safeMcpUrl}</code></p>
-      <p style="margin:0"><strong>Auth:</strong> Single-user static Bearer token (<code>Authorization: Bearer &lt;MCP_AUTH_TOKEN&gt;</code>). No interactive OAuth flow. Unauthenticated requests (including opening <code>/api/mcp</code> in a browser) return <code>401</code>; authenticated non-<code>POST</code> requests return <code>405</code>. To connect your own Ignite account, deploy your own copy or run locally via stdio.</p>
+      <p style="margin:0"><strong>Auth:</strong> Single-user static Bearer token (<code>Authorization: Bearer &lt;MCP_AUTH_TOKEN&gt;</code>). No interactive OAuth flow. Fails closed with <code>500</code> if <code>MCP_AUTH_TOKEN</code> is unset; otherwise unauthenticated requests (including opening <code>/api/mcp</code> in a browser) return <code>401</code> and authenticated non-<code>POST</code> requests return <code>405</code>. To connect your own Ignite account, deploy your own copy or run locally via stdio.</p>
     </div>
 
     <h2>MCP Client Config</h2>
@@ -225,12 +225,33 @@ const buildDocsHtml = (origin: string): string => {
 </html>`
 }
 
+const acceptQuality = (accept: string, target: string): number => {
+  let best = -1
+  for (const part of accept.split(",")) {
+    const [rawType, ...params] = part.trim().toLowerCase().split(";")
+    if (rawType?.trim() !== target) continue
+    let q = 1
+    for (const param of params) {
+      const [key, val] = param.trim().split("=")
+      if (key === "q" && val !== undefined) {
+        const parsed = Number.parseFloat(val)
+        q = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0
+      }
+    }
+    if (q > best) best = q
+  }
+  return best
+}
+
 const wantsJson = (request: Request, url: URL): boolean => {
   const format = url.searchParams.get("format")?.toLowerCase()
   if (format === "json") return true
   if (format === "html") return false
-  const accept = request.headers.get("accept")?.toLowerCase() ?? ""
-  return accept.includes("application/json") && !accept.includes("text/html")
+  const accept = request.headers.get("accept") ?? ""
+  const jsonQ = acceptQuality(accept, "application/json")
+  if (jsonQ <= 0) return false
+  const htmlQ = acceptQuality(accept, "text/html")
+  return jsonQ > htmlQ
 }
 
 export const handleDocsRequest = (request: Request): Response => {
