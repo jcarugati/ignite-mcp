@@ -9,6 +9,7 @@
     "rewriteRelativeImportExtensions": true,
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
     "types": ["node"],
     "skipLibCheck": true,
     "noEmit": true
