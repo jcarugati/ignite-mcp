@@ -94,6 +94,7 @@ Configure your MCP client to spawn `node /path/to/ignite-mcp/dist/index.js` over
 The repository includes a stateless Streamable HTTP endpoint at `api/mcp.ts` for hosting on Vercel Functions (Node.js runtime) while keeping the local stdio entrypoint (`dist/index.js`) working.
 
 - **Single-user / static Bearer auth (no OAuth)**: each Vercel deployment serves the single Ignite account configured in its environment variables and does not implement interactive OAuth login. Opening `/api/mcp` in a browser returns `401 Unauthorized` by design; other users should deploy their own Vercel instance or run the server locally over stdio.
+- **Public docs endpoints**: `GET /` and `GET /docs` serve HTML docs (or JSON with `Accept: application/json` / `?format=json`), and `GET /openapi.json` serves [`docs/openapi.json`](docs/openapi.json).
 
 1. **Import the repository** in Vercel (Node.js 24+/26 runtime; `vercel.json` runs `npm run typecheck && npm run build`).
 2. **Set sensitive environment variables** (Production and Preview):

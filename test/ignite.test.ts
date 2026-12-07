@@ -8,6 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { Cause, Exit, ManagedRuntime, Redacted } from "effect"
+import docsEndpoint from "../api/docs.ts"
 import mcpEndpoint, { createMcpHttpHandler } from "../api/mcp.ts"
 import {
   IgniteClient,
@@ -1384,5 +1385,86 @@ describe("Vercel Streamable HTTP handler (api/mcp.ts)", () => {
       }
       await fake.close()
     }
+  })
+})
+
+describe("Public docs endpoint (api/docs.ts)", () => {
+  it("serves clear HTML docs at / and /docs with all tools and links", async () => {
+    const res = docsEndpoint.fetch(
+      new Request("https://ignite-mcp.vercel.app/docs", {
+        method: "GET",
+        headers: { accept: "text/html,application/xhtml+xml" }
+      })
+    )
+    assert.equal(res.status, 200)
+    assert.match(res.headers.get("content-type") ?? "", /^text\/html/i)
+    const html = await res.text()
+    assert.match(html, /https:\/\/ignite-mcp\.vercel\.app\/api\/mcp/)
+    assert.match(html, /Authorization: Bearer/)
+    assert.match(html, /\/openapi\.json/)
+    assert.match(html, /list_my_bookings/)
+    assert.match(html, /book_slot/)
+    assert.match(html, /list_news/)
+  })
+
+  it("serves machine-readable JSON docs matching all MCP tools", async () => {
+    const fake = await startFakeIgniteServer()
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+    const server = createIgniteMcpServer((effect) => runtime.runPromiseExit(effect))
+    const client = new Client({ name: "docs-parity-client", version: "0.1.0" })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+
+    try {
+      const { tools: liveTools } = await client.listTools()
+      const res = docsEndpoint.fetch(
+        new Request("https://ignite-mcp.vercel.app/docs", {
+          method: "GET",
+          headers: { accept: "application/json" }
+        })
+      )
+      assert.equal(res.status, 200)
+      assert.match(res.headers.get("content-type") ?? "", /^application\/json/i)
+      const json = (await res.json()) as {
+        endpoint: string
+        tools: Array<{ name: string; mutates: boolean }>
+        links: { openapi: string }
+      }
+      assert.equal(json.endpoint, "https://ignite-mcp.vercel.app/api/mcp")
+      assert.equal(json.links.openapi, "https://ignite-mcp.vercel.app/openapi.json")
+      assert.deepEqual(
+        json.tools.map((t) => t.name).sort(),
+        liveTools.map((t) => t.name).sort()
+      )
+    } finally {
+      await client.close()
+      await server.close()
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("serves OpenAPI spec, supports HEAD, and rejects non-GET/HEAD with 405", async () => {
+    const specRes = docsEndpoint.fetch(
+      new Request("https://ignite-mcp.vercel.app/api/docs?format=openapi", { method: "GET" })
+    )
+    assert.equal(specRes.status, 200)
+    assert.match(specRes.headers.get("content-type") ?? "", /^application\/json/i)
+    const spec = (await specRes.json()) as { openapi: string; paths: Record<string, unknown> }
+    assert.equal(spec.openapi, "3.1.0")
+    assert.ok("/api/mis-turnos" in spec.paths)
+    assert.ok("/noticias" in spec.paths)
+
+    const headRes = docsEndpoint.fetch(new Request("https://ignite-mcp.vercel.app/docs", { method: "HEAD" }))
+    assert.equal(headRes.status, 200)
+    assert.equal(await headRes.text(), "")
+
+    const postRes = docsEndpoint.fetch(new Request("https://ignite-mcp.vercel.app/docs", { method: "POST" }))
+    assert.equal(postRes.status, 405)
+    assert.equal(postRes.headers.get("allow"), "GET, HEAD")
   })
 })
