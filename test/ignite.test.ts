@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { Cause, Exit, ManagedRuntime, Redacted } from "effect"
-import { createMcpHttpHandler } from "../api/mcp.ts"
+import mcpEndpoint, { createMcpHttpHandler } from "../api/mcp.ts"
 import {
   IgniteClient,
   type IgniteClientConfig,
@@ -1315,6 +1315,60 @@ describe("Vercel Streamable HTTP handler (api/mcp.ts)", () => {
       assert.equal(loginPosts.length, 1, "warm serverless runtime should reuse gs_ignite across requests")
     } finally {
       await runtime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("reuses the module-scope runtime across requests through the default fetch export", async () => {
+    const fake = await startFakeIgniteServer()
+    const envKeys = ["MCP_AUTH_TOKEN", "IGNITE_BASE_URL", "IGNITE_USERNAME", "IGNITE_PASSWORD"] as const
+    const previous = new Map<string, string | undefined>(envKeys.map((k) => [k, process.env[k]]))
+
+    process.env["MCP_AUTH_TOKEN"] = "default-export-token"
+    process.env["IGNITE_BASE_URL"] = fake.baseUrl
+    process.env["IGNITE_USERNAME"] = "student@example.com"
+    process.env["IGNITE_PASSWORD"] = "s3cr3t! $pass"
+
+    try {
+      const first = await mcpEndpoint.fetch(
+        mcpPost(
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "list_schedule", arguments: { date: "2026-12-21" } }
+          },
+          "Bearer default-export-token"
+        )
+      )
+      assert.equal(first.status, 200)
+
+      const second = await mcpEndpoint.fetch(
+        mcpPost(
+          {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "get_payment_summary", arguments: {} }
+          },
+          "Bearer default-export-token"
+        )
+      )
+      assert.equal(second.status, 200)
+      const secondJson = (await second.json()) as { result?: unknown }
+      assert.equal((JSON.parse(firstTextContent(secondJson.result)) as { total: number }).total, 50000)
+
+      const loginPosts = fake.state.requests.filter((r) => r.method === "POST" && r.path === "/ignite/login")
+      assert.equal(loginPosts.length, 1)
+    } finally {
+      for (const key of envKeys) {
+        const prev = previous.get(key)
+        if (prev === undefined) {
+          delete process.env[key]
+        } else {
+          process.env[key] = prev
+        }
+      }
       await fake.close()
     }
   })
