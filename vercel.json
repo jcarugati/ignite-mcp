@@ -1,6 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "npm run typecheck && npm run build && mkdir -p .vercel-public",
+  "buildCommand": "npm run typecheck && npm run build && mkdir -p .vercel-public && printf 'User-agent: *\\nAllow: /\\nDisallow: /api/mcp\\n' > .vercel-public/robots.txt",
   "outputDirectory": ".vercel-public",
   "rewrites": [
     { "source": "/", "destination": "/api/docs" },
