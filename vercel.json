@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "npm run typecheck && npm run build",
-  "outputDirectory": "dist",
+  "buildCommand": "npm run typecheck && npm run build && mkdir -p .vercel-public",
+  "outputDirectory": ".vercel-public",
   "rewrites": [
     { "source": "/", "destination": "/api/docs" },
     { "source": "/docs", "destination": "/api/docs" },
