@@ -130,6 +130,50 @@ const ENV_VARS: ReadonlyArray<DocEnvVar> = [
   }
 ]
 
+const HTTP_CLIENT_CONFIG = {
+  mcpServers: {
+    ignite: {
+      type: "http",
+      url: "https://<your-app>.vercel.app/api/mcp",
+      headers: {
+        Authorization: "Bearer ${IGNITE_MCP_TOKEN}"
+      }
+    }
+  }
+} as const
+
+const STDIO_CLIENT_CONFIG = {
+  mcpServers: {
+    ignite: {
+      command: "node",
+      args: ["/path/to/ignite-mcp/dist/index.js"],
+      env: {
+        IGNITE_USERNAME: "<your-username>",
+        IGNITE_PASSWORD: "<your-password>"
+      }
+    }
+  }
+} as const
+
+const SMOKE_TEST_BODY = {
+  jsonrpc: "2.0",
+  id: 1,
+  method: "tools/list"
+} as const
+
+const SMOKE_TEST_CURL = `export IGNITE_MCP_TOKEN="<your-MCP_AUTH_TOKEN>"
+curl -sS https://<your-app>.vercel.app/api/mcp \\
+  -H "Authorization: Bearer \${IGNITE_MCP_TOKEN}" \\
+  -H "Content-Type: application/json" \\
+  -H "Accept: application/json, text/event-stream" \\
+  -d '${JSON.stringify(SMOKE_TEST_BODY)}'`
+
+const HTTP_CLIENT_NOTES = {
+  claude: "Uses ${IGNITE_MCP_TOKEN} header expansion as shown above.",
+  cursor: "Use ${env:IGNITE_MCP_TOKEN} inside headers instead of ${IGNITE_MCP_TOKEN}.",
+  hermes: "Configure remote MCP servers under mcp_servers: in config.yaml (not mcpServers JSON)."
+} as const
+
 const escapeHtml = (value: string): string =>
   value
     .replaceAll("&", "&amp;")
@@ -137,6 +181,10 @@ const escapeHtml = (value: string): string =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;")
+
+const HTTP_CLIENT_CONFIG_HTML = escapeHtml(JSON.stringify(HTTP_CLIENT_CONFIG, null, 2))
+const STDIO_CLIENT_CONFIG_HTML = escapeHtml(JSON.stringify(STDIO_CLIENT_CONFIG, null, 2))
+const SMOKE_TEST_CURL_HTML = escapeHtml(SMOKE_TEST_CURL)
 
 const buildDocsJson = (origin: string) => ({
   name: "ignite-mcp",
@@ -164,40 +212,25 @@ const buildDocsJson = (origin: string) => ({
       repository: REPO_URL,
       tokenCommand: "openssl rand -hex 32",
       sensitiveEnvVars: ["IGNITE_USERNAME", "IGNITE_PASSWORD", "MCP_AUTH_TOKEN", "IGNITE_CHECKIN_CODE"],
-      smokeTestMethod: "tools/list",
-      clientConfigTemplate: {
-        mcpServers: {
-          ignite: {
-            type: "http",
-            url: "https://<your-app>.vercel.app/api/mcp",
-            headers: {
-              Authorization: "Bearer ${IGNITE_MCP_TOKEN}"
-            }
-          }
-        }
-      }
+      smokeTest: {
+        body: SMOKE_TEST_BODY,
+        curl: SMOKE_TEST_CURL,
+        expected: `HTTP 200 listing all ${TOOLS.length} tools including check_in`
+      },
+      clientConfigTemplate: HTTP_CLIENT_CONFIG,
+      clientNotes: HTTP_CLIENT_NOTES
     },
     localStdio: {
       runtime: "Node.js 24+",
       commands: [`git clone ${REPO_URL}.git`, "cd ignite-mcp", "npm install", "npm run build"],
       authOptions: [
         "IGNITE_USERNAME + IGNITE_PASSWORD (automatic login and in-memory gs_ignite cookie refresh)",
-        'IGNITE_SESSION_COOKIE="gs_ignite=<value>" (copied from browser DevTools: Chrome Application -> Cookies, Firefox Storage -> Cookies, or Network Cookie header; Gimnasys issues no JSON/Bearer token and gs_ignite grants full account access)'
+        'IGNITE_SESSION_COOKIE: copy the bare gs_ignite value from Chrome (Application -> Cookies) or Firefox (Storage -> Cookies) and pass "gs_ignite=<value>", OR copy the full Cookie header from the Network tab and pass it verbatim without repeating gs_ignite=. Gimnasys issues no JSON/Bearer token and gs_ignite grants full account access.'
       ],
       optionalCheckInEnv: "IGNITE_CHECKIN_CODE",
-      clientConfigTemplate: {
-        mcpServers: {
-          ignite: {
-            command: "node",
-            args: ["/path/to/ignite-mcp/dist/index.js"],
-            env: {
-              IGNITE_USERNAME: "<your-username>",
-              IGNITE_PASSWORD: "<your-password>",
-              IGNITE_CHECKIN_CODE: "<optional-qr-code>"
-            }
-          }
-        }
-      }
+      clientConfigTemplate: STDIO_CLIENT_CONFIG,
+      envNotes:
+        "Replace placeholder values or reference your MCP client's secret/env expansion; only add IGNITE_CHECKIN_CODE if you have a real gym entrance QR code."
     }
   },
   security: [
@@ -218,42 +251,6 @@ const buildDocsHtml = (origin: string): string => {
   const mcpUrl = `${origin}/api/mcp`
   const safeMcpUrl = escapeHtml(mcpUrl)
   const safeOrigin = escapeHtml(origin)
-  const ownHttpClientConfig = escapeHtml(
-    JSON.stringify(
-      {
-        mcpServers: {
-          ignite: {
-            type: "http",
-            url: "https://<your-app>.vercel.app/api/mcp",
-            headers: {
-              Authorization: "Bearer ${IGNITE_MCP_TOKEN}"
-            }
-          }
-        }
-      },
-      null,
-      2
-    )
-  )
-  const stdioClientConfig = escapeHtml(
-    JSON.stringify(
-      {
-        mcpServers: {
-          ignite: {
-            command: "node",
-            args: ["/path/to/ignite-mcp/dist/index.js"],
-            env: {
-              IGNITE_USERNAME: "<your-username>",
-              IGNITE_PASSWORD: "<your-password>",
-              IGNITE_CHECKIN_CODE: "<optional-qr-code>"
-            }
-          }
-        }
-      },
-      null,
-      2
-    )
-  )
   const toolRows = TOOLS.map((tool) => {
     const badge = tool.mutates
       ? '<span class="badge write">Write</span>'
@@ -363,17 +360,17 @@ const buildDocsHtml = (origin: string): string => {
         </ul>
         <p class="subtitle" style="margin:0.35rem 0 0">Warm Vercel instances reuse the in-memory <code>gs_ignite</code> cookie across requests; cold starts re-login automatically.</p>
       </li>
-      <li><strong>Deploy and smoke-test</strong> with <code>curl</code> (direct HTTP calls require <code>Authorization</code>, <code>Content-Type: application/json</code>, and <code>Accept: application/json, text/event-stream</code>):
-        <pre><code>export IGNITE_MCP_TOKEN="&lt;your-MCP_AUTH_TOKEN&gt;"
-curl -sS https://&lt;your-app&gt;.vercel.app/api/mcp \\
-  -H "Authorization: Bearer \${IGNITE_MCP_TOKEN}" \\
-  -H "Content-Type: application/json" \\
-  -H "Accept: application/json, text/event-stream" \\
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'</code></pre>
-        <p class="subtitle" style="margin:0">Against this deployment, replace the URL with <code>${safeMcpUrl}</code>. Expect HTTP <code>200</code> listing all ${TOOLS.length} tools including <code>check_in</code>.</p>
+      <li><strong>Deploy and smoke-test your own deployment</strong> with <code>curl</code> (direct HTTP calls require <code>Authorization</code>, <code>Content-Type: application/json</code>, and <code>Accept: application/json, text/event-stream</code>):
+        <pre><code>${SMOKE_TEST_CURL_HTML}</code></pre>
+        <p class="subtitle" style="margin:0">Point the URL at your own Vercel deployment (never send your token to someone else's host). Expect HTTP <code>200</code> listing all ${TOOLS.length} tools including <code>check_in</code>.</p>
       </li>
       <li><strong>Configure your MCP client (Claude, Cursor, Hermes, etc.):</strong>
-        <pre><code>${ownHttpClientConfig}</code></pre>
+        <pre><code>${HTTP_CLIENT_CONFIG_HTML}</code></pre>
+        <ul>
+          <li><strong>Claude:</strong> ${escapeHtml(HTTP_CLIENT_NOTES.claude)}</li>
+          <li><strong>Cursor:</strong> ${escapeHtml(HTTP_CLIENT_NOTES.cursor)}</li>
+          <li><strong>Hermes:</strong> ${escapeHtml(HTTP_CLIENT_NOTES.hermes)}</li>
+        </ul>
       </li>
     </ol>
 
@@ -391,22 +388,22 @@ npm run build</code></pre>
           <li><strong>Option B — Browser session cookie (<code>IGNITE_SESSION_COOKIE</code>):</strong> Gimnasys issues <strong>no JSON or Bearer token</strong>; authentication is the <code>gs_ignite</code> web cookie (which grants <strong>full account access</strong>, equivalent to your password):
             <ol>
               <li>Log in at <code>https://gimnasys.com/ignite</code> in a desktop browser.</li>
-              <li>Copy the <code>gs_ignite</code> cookie value:
+              <li>Copy your session cookie:
                 <ul>
-                  <li><strong>Chrome / Chromium:</strong> DevTools → <strong>Application</strong> → <strong>Cookies</strong> → <code>https://gimnasys.com</code> → <code>gs_ignite</code>.</li>
-                  <li><strong>Firefox:</strong> DevTools → <strong>Storage</strong> → <strong>Cookies</strong> → <code>https://gimnasys.com</code> → <code>gs_ignite</code>.</li>
-                  <li><strong>Network tab (any browser):</strong> click any <code>/ignite/api/</code> request and copy its <code>Cookie</code> request header.</li>
+                  <li><strong>Chrome / Chromium:</strong> DevTools → <strong>Application</strong> → <strong>Cookies</strong> → <code>https://gimnasys.com</code> → copy the bare <code>gs_ignite</code> value, then pass <code>IGNITE_SESSION_COOKIE="gs_ignite=&lt;value&gt;"</code>.</li>
+                  <li><strong>Firefox:</strong> DevTools → <strong>Storage</strong> → <strong>Cookies</strong> → <code>https://gimnasys.com</code> → copy the bare <code>gs_ignite</code> value, then pass <code>IGNITE_SESSION_COOKIE="gs_ignite=&lt;value&gt;"</code>.</li>
+                  <li><strong>Network tab (any browser):</strong> click any <code>/ignite/api/</code> request and copy its full <code>Cookie</code> request header; it already starts with <code>gs_ignite=</code>, so pass it verbatim (<code>IGNITE_SESSION_COOKIE="&lt;copied-cookie-header&gt;"</code>) without adding <code>gs_ignite=</code> again.</li>
                 </ul>
               </li>
-              <li>Pass it via <code>IGNITE_SESSION_COOKIE="gs_ignite=&lt;value&gt;"</code>. When set without username/password, <code>/login</code> is skipped and expired cookies fail with a clear prompt to copy a fresh cookie.</li>
+              <li>When <code>IGNITE_SESSION_COOKIE</code> is set without username/password, <code>/login</code> is skipped and expired cookies fail with a clear prompt to copy a fresh cookie.</li>
             </ol>
           </li>
         </ul>
       </li>
       <li><strong>Optional check-in code:</strong> set <code>IGNITE_CHECKIN_CODE</code> to the <code>c</code> query parameter from <code>/ignite/ingreso?c=&lt;code_placeholder&gt;</code> so <code>check_in</code> can run without passing <code>code</code> each time.</li>
-      <li><strong>Configure your stdio MCP client</strong> (inject secrets from your shell or secret manager instead of committing plaintext files):
-        <pre><code>${stdioClientConfig}</code></pre>
-        <p class="subtitle" style="margin:0">For cookie mode, replace <code>IGNITE_USERNAME</code> and <code>IGNITE_PASSWORD</code> with <code>"IGNITE_SESSION_COOKIE": "gs_ignite=&lt;value&gt;"</code>.</p>
+      <li><strong>Configure your stdio MCP client</strong> (replace placeholders or use your client's env/secret expansion rather than committing plaintext credentials):
+        <pre><code>${STDIO_CLIENT_CONFIG_HTML}</code></pre>
+        <p class="subtitle" style="margin:0">If your client inherits shell variables, omit the <code>env</code> block (or use your client's env-ref syntax) instead of leaving literal placeholders. For cookie mode, replace <code>IGNITE_USERNAME</code> and <code>IGNITE_PASSWORD</code> with <code>"IGNITE_SESSION_COOKIE": "gs_ignite=&lt;value&gt;"</code>. Only add <code>"IGNITE_CHECKIN_CODE": "&lt;code_placeholder&gt;"</code> if you have a real gym QR code.</p>
       </li>
     </ol>
 

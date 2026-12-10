@@ -1792,13 +1792,15 @@ describe("Public docs endpoint (api/docs.ts)", () => {
       assert.match(html, /https:\/\/&lt;your-app&gt;\.vercel\.app\/api\/mcp/)
       assert.match(html, /tools\/list/)
       assert.match(html, /Claude.*Cursor.*Hermes/i)
+      assert.match(html, /\$\{env:IGNITE_MCP_TOKEN\}/)
+      assert.match(html, /mcp_servers:.*config\.yaml/i)
       // Path 2 — Local stdio + browser cookie extraction
       assert.match(html, /npm run build/)
       assert.match(html, /IGNITE_SESSION_COOKIE/)
       assert.match(html, /gs_ignite/)
       assert.match(html, /Chrome \/ Chromium.*Application.*Cookies/i)
       assert.match(html, /Firefox.*Storage.*Cookies/i)
-      assert.match(html, /Network tab/i)
+      assert.match(html, /Network tab.*without adding.*gs_ignite=.*again/i)
       assert.match(html, /dist\/index\.js/)
       // Security warnings
       assert.match(html, /no JSON or Bearer token/i)
@@ -1834,8 +1836,17 @@ describe("Public docs endpoint (api/docs.ts)", () => {
         tools: Array<{ name: string; mutates: boolean }>
         envVars: Array<{ name: string; sensitive: boolean }>
         setup: {
-          vercelRemoteHttp: { sensitiveEnvVars: Array<string>; tokenCommand: string }
-          localStdio: { authOptions: Array<string>; optionalCheckInEnv: string }
+          vercelRemoteHttp: {
+            sensitiveEnvVars: Array<string>
+            tokenCommand: string
+            smokeTest: { body: { method: string }; curl: string; expected: string }
+            clientNotes: { claude: string; cursor: string; hermes: string }
+          }
+          localStdio: {
+            authOptions: Array<string>
+            optionalCheckInEnv: string
+            clientConfigTemplate: { mcpServers: { ignite: { env: Record<string, string> } } }
+          }
         }
         security: Array<string>
         links: { openapi: string }
@@ -1858,7 +1869,13 @@ describe("Public docs endpoint (api/docs.ts)", () => {
       }
       assert.equal(json.setup.vercelRemoteHttp.tokenCommand, "openssl rand -hex 32")
       assert.ok(json.setup.vercelRemoteHttp.sensitiveEnvVars.includes("IGNITE_CHECKIN_CODE"))
+      assert.equal(json.setup.vercelRemoteHttp.smokeTest.body.method, "tools/list")
+      assert.match(json.setup.vercelRemoteHttp.smokeTest.curl, /curl -sS https:\/\/<your-app>\.vercel\.app\/api\/mcp/)
+      assert.match(json.setup.vercelRemoteHttp.smokeTest.expected, /check_in/)
+      assert.match(json.setup.vercelRemoteHttp.clientNotes.cursor, /\$\{env:IGNITE_MCP_TOKEN\}/)
+      assert.match(json.setup.vercelRemoteHttp.clientNotes.hermes, /mcp_servers:/i)
       assert.equal(json.setup.localStdio.optionalCheckInEnv, "IGNITE_CHECKIN_CODE")
+      assert.equal("IGNITE_CHECKIN_CODE" in json.setup.localStdio.clientConfigTemplate.mcpServers.ignite.env, false)
       assert.ok(json.setup.localStdio.authOptions.some((o) => o.includes("IGNITE_SESSION_COOKIE") && o.includes("gs_ignite")))
       assert.ok(json.security.length >= 3)
     } finally {
