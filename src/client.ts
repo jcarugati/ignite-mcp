@@ -94,7 +94,19 @@ const redactCheckInCode = (text: string, code: string): string => {
   const encoded = encodeURIComponent(code)
   const formEncoded = new URLSearchParams({ c: code }).toString().slice(2)
   let out = text
-  for (const needle of new Set([`?c=${encoded}`, `?c=${formEncoded}`, `c=${encoded}`, `c=${formEncoded}`, encoded, formEncoded, code])) {
+  for (
+    const needle of new Set([
+      `?c=${encoded}`,
+      `?c=${formEncoded}`,
+      `?c=${code}`,
+      `c=${encoded}`,
+      `c=${formEncoded}`,
+      `c=${code}`,
+      encoded,
+      formEncoded,
+      code
+    ])
+  ) {
     if (needle.length > 0) {
       out = out.replaceAll(needle, "[REDACTED]")
     }

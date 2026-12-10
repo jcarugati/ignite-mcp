@@ -1252,7 +1252,9 @@ describe("check_in HTML parser and client", () => {
   })
 
   it("never leaks check-in code or query string in errors/responses and does not retry valid cards or non-auth failures", async () => {
-    const secretCode = "SECRET-FAKE-QR-98765"
+    const secretCode = "SECRET+FAKE/QR=98765"
+    const encodedSecret = encodeURIComponent(secretCode)
+    const secretLeakRe = /SECRET\+FAKE\/QR=98765|SECRET%2BFAKE%2FQR%3D98765|\?c=/
     let mode:
       | "500"
       | "timeout"
@@ -1300,7 +1302,7 @@ describe("check_in HTML parser and client", () => {
         if (mode === "echo-card") {
           res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
           res.end(
-            `<div class="g-ingreso rechazado"><div class="g-ingreso-titulo">QR inválido</div><div class="g-ingreso-detalle">No válido: /ignite/ingreso?c=${secretCode} (${secretCode})</div></div>`
+            `<div class="g-ingreso rechazado"><div class="g-ingreso-titulo">QR inválido</div><div class="g-ingreso-detalle">No válido: /ignite/ingreso?c=${secretCode} (${encodedSecret})</div></div>`
           )
           return true
         }
@@ -1325,7 +1327,7 @@ describe("check_in HTML parser and client", () => {
         const err = expectFailure(exit)
         assert.equal(err._tag, "IgniteApiError")
         assert.equal(ingresoAttempts, 1, `must not retry /ingreso on ${nextMode}`)
-        assert.doesNotMatch(err.message, /SECRET-FAKE-QR-98765|\?c=/)
+        assert.doesNotMatch(err.message, secretLeakRe)
       }
 
       mode = "card-with-login-form"
@@ -1339,7 +1341,7 @@ describe("check_in HTML parser and client", () => {
       ingresoAttempts = 0
       const echoCard = await runtime.runPromise(IgniteClient.use((c) => c.checkIn(secretCode)))
       assert.equal(echoCard.status, "rechazado")
-      assert.doesNotMatch(JSON.stringify(echoCard), /SECRET-FAKE-QR-98765|\?c=/)
+      assert.doesNotMatch(JSON.stringify(echoCard), secretLeakRe)
 
       mode = "expired-loop"
       ingresoAttempts = 0
@@ -1347,7 +1349,7 @@ describe("check_in HTML parser and client", () => {
       const expiredErr = expectFailure(expiredExit)
       assert.equal(expiredErr._tag, "IgniteAuthError")
       assert.equal(ingresoAttempts, 2)
-      assert.doesNotMatch(expiredErr.message, /SECRET-FAKE-QR-98765|\?c=/)
+      assert.doesNotMatch(expiredErr.message, secretLeakRe)
     } finally {
       await runtime.dispose()
       await fake.close()
