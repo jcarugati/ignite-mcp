@@ -1840,7 +1840,7 @@ describe("Public docs endpoint (api/docs.ts)", () => {
             sensitiveEnvVars: Array<string>
             tokenCommand: string
             smokeTest: { body: { method: string }; curl: string; expected: string }
-            clientNotes: { claude: string; cursor: string; hermes: string }
+            clientNotes: { claudeCode: string; cursor: string; hermes: string }
           }
           localStdio: {
             authOptions: Array<string>

@@ -169,7 +169,8 @@ curl -sS https://<your-app>.vercel.app/api/mcp \\
   -d '${JSON.stringify(SMOKE_TEST_BODY)}'`
 
 const HTTP_CLIENT_NOTES = {
-  claude: "Uses ${IGNITE_MCP_TOKEN} header expansion as shown above.",
+  claudeCode:
+    "In Claude Code (.mcp.json), uses ${IGNITE_MCP_TOKEN} header expansion as shown above (Claude Desktop uses the local stdio path below).",
   cursor: "Use ${env:IGNITE_MCP_TOKEN} inside headers instead of ${IGNITE_MCP_TOKEN}.",
   hermes: "Configure remote MCP servers under mcp_servers: in config.yaml (not mcpServers JSON)."
 } as const
@@ -343,7 +344,7 @@ const buildDocsHtml = (origin: string): string => {
     </div>
 
     <h2>End-to-End Setup</h2>
-    <p>Choose either remote hosting on Vercel (recommended for web/mobile MCP clients) or local execution over stdio.</p>
+    <p>Choose either remote hosting on Vercel (for MCP clients that support Streamable HTTP with static Bearer headers) or local execution over stdio.</p>
 
     <h3 id="setup-vercel">Path 1 — Deploy your own copy on Vercel (Remote Streamable HTTP)</h3>
     <ol>
@@ -364,10 +365,10 @@ const buildDocsHtml = (origin: string): string => {
         <pre><code>${SMOKE_TEST_CURL_HTML}</code></pre>
         <p class="subtitle" style="margin:0">Point the URL at your own Vercel deployment (never send your token to someone else's host). Expect HTTP <code>200</code> listing all ${TOOLS.length} tools including <code>check_in</code>.</p>
       </li>
-      <li><strong>Configure your MCP client (Claude, Cursor, Hermes, etc.):</strong>
+      <li><strong>Configure your MCP client (Claude Code, Cursor, Hermes, etc.):</strong>
         <pre><code>${HTTP_CLIENT_CONFIG_HTML}</code></pre>
         <ul>
-          <li><strong>Claude:</strong> ${escapeHtml(HTTP_CLIENT_NOTES.claude)}</li>
+          <li><strong>Claude Code:</strong> ${escapeHtml(HTTP_CLIENT_NOTES.claudeCode)}</li>
           <li><strong>Cursor:</strong> ${escapeHtml(HTTP_CLIENT_NOTES.cursor)}</li>
           <li><strong>Hermes:</strong> ${escapeHtml(HTTP_CLIENT_NOTES.hermes)}</li>
         </ul>
