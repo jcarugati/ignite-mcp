@@ -10,6 +10,13 @@ interface DocTool {
   readonly summary: string
 }
 
+interface DocEnvVar {
+  readonly name: string
+  readonly required: string
+  readonly sensitive: boolean
+  readonly purpose: string
+}
+
 const TOOLS: ReadonlyArray<DocTool> = [
   {
     name: "list_my_bookings",
@@ -83,6 +90,46 @@ const TOOLS: ReadonlyArray<DocTool> = [
   }
 ]
 
+const ENV_VARS: ReadonlyArray<DocEnvVar> = [
+  {
+    name: "IGNITE_USERNAME",
+    required: "Yes (login mode)",
+    sensitive: true,
+    purpose: "Ignite Barbell student account username."
+  },
+  {
+    name: "IGNITE_PASSWORD",
+    required: "Yes (login mode)",
+    sensitive: true,
+    purpose: "Ignite Barbell student account password."
+  },
+  {
+    name: "IGNITE_SESSION_COOKIE",
+    required: "Alternative to user/pass",
+    sensitive: true,
+    purpose: 'Full Cookie header ("gs_ignite=<value>") copied from a browser session; skips /login.'
+  },
+  {
+    name: "MCP_AUTH_TOKEN",
+    required: "Yes (Vercel HTTP)",
+    sensitive: true,
+    purpose: "High-entropy static Bearer token for POST /api/mcp (generate with openssl rand -hex 32)."
+  },
+  {
+    name: "IGNITE_CHECKIN_CODE",
+    required: "Optional",
+    sensitive: true,
+    purpose:
+      "Default gym entrance QR check-in code (the c query parameter from /ignite/ingreso?c=<code_placeholder>) used by check_in when code is omitted."
+  },
+  {
+    name: "IGNITE_BASE_URL",
+    required: "Optional",
+    sensitive: false,
+    purpose: "Overrides https://gimnasys.com/ignite (mainly for local testing)."
+  }
+]
+
 const escapeHtml = (value: string): string =>
   value
     .replaceAll("&", "&amp;")
@@ -110,6 +157,54 @@ const buildDocsJson = (origin: string) => ({
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream"
   },
+  envVars: ENV_VARS,
+  setup: {
+    vercelRemoteHttp: {
+      runtime: "Node.js 24+",
+      repository: REPO_URL,
+      tokenCommand: "openssl rand -hex 32",
+      sensitiveEnvVars: ["IGNITE_USERNAME", "IGNITE_PASSWORD", "MCP_AUTH_TOKEN", "IGNITE_CHECKIN_CODE"],
+      smokeTestMethod: "tools/list",
+      clientConfigTemplate: {
+        mcpServers: {
+          ignite: {
+            type: "http",
+            url: "https://<your-app>.vercel.app/api/mcp",
+            headers: {
+              Authorization: "Bearer ${IGNITE_MCP_TOKEN}"
+            }
+          }
+        }
+      }
+    },
+    localStdio: {
+      runtime: "Node.js 24+",
+      commands: [`git clone ${REPO_URL}.git`, "cd ignite-mcp", "npm install", "npm run build"],
+      authOptions: [
+        "IGNITE_USERNAME + IGNITE_PASSWORD (automatic login and in-memory gs_ignite cookie refresh)",
+        'IGNITE_SESSION_COOKIE="gs_ignite=<value>" (copied from browser DevTools: Chrome Application -> Cookies, Firefox Storage -> Cookies, or Network Cookie header; Gimnasys issues no JSON/Bearer token and gs_ignite grants full account access)'
+      ],
+      optionalCheckInEnv: "IGNITE_CHECKIN_CODE",
+      clientConfigTemplate: {
+        mcpServers: {
+          ignite: {
+            command: "node",
+            args: ["/path/to/ignite-mcp/dist/index.js"],
+            env: {
+              IGNITE_USERNAME: "<your-username>",
+              IGNITE_PASSWORD: "<your-password>",
+              IGNITE_CHECKIN_CODE: "<optional-qr-code>"
+            }
+          }
+        }
+      }
+    }
+  },
+  security: [
+    "Never paste or commit passwords, gs_ignite cookies, MCP_AUTH_TOKEN, or real gym QR check-in codes in git, chat, plaintext configs, or logs.",
+    "book_slot, cancel_booking, and check_in mutate real gym state (bookings or attendance) and must only be invoked when explicitly requested by the user.",
+    "Gimnasys issues no Bearer/JSON token; the gs_ignite session cookie grants full account access."
+  ],
   tools: TOOLS,
   links: {
     docsHtml: `${origin}/docs`,
@@ -123,13 +218,13 @@ const buildDocsHtml = (origin: string): string => {
   const mcpUrl = `${origin}/api/mcp`
   const safeMcpUrl = escapeHtml(mcpUrl)
   const safeOrigin = escapeHtml(origin)
-  const clientConfig = escapeHtml(
+  const ownHttpClientConfig = escapeHtml(
     JSON.stringify(
       {
         mcpServers: {
           ignite: {
             type: "http",
-            url: mcpUrl,
+            url: "https://<your-app>.vercel.app/api/mcp",
             headers: {
               Authorization: "Bearer ${IGNITE_MCP_TOKEN}"
             }
@@ -140,7 +235,26 @@ const buildDocsHtml = (origin: string): string => {
       2
     )
   )
-  const rows = TOOLS.map((tool) => {
+  const stdioClientConfig = escapeHtml(
+    JSON.stringify(
+      {
+        mcpServers: {
+          ignite: {
+            command: "node",
+            args: ["/path/to/ignite-mcp/dist/index.js"],
+            env: {
+              IGNITE_USERNAME: "<your-username>",
+              IGNITE_PASSWORD: "<your-password>",
+              IGNITE_CHECKIN_CODE: "<optional-qr-code>"
+            }
+          }
+        }
+      },
+      null,
+      2
+    )
+  )
+  const toolRows = TOOLS.map((tool) => {
     const badge = tool.mutates
       ? '<span class="badge write">Write</span>'
       : '<span class="badge read">Read</span>'
@@ -152,47 +266,74 @@ const buildDocsHtml = (origin: string): string => {
       <td>${escapeHtml(tool.summary)}</td>
     </tr>`
   }).join("\n")
+  const envRows = ENV_VARS.map((envVar) => {
+    const badge = envVar.sensitive
+      ? '<span class="badge write">Sensitive</span>'
+      : '<span class="badge read">Public</span>'
+    return `<tr>
+      <td><code>${escapeHtml(envVar.name)}</code></td>
+      <td>${escapeHtml(envVar.required)}</td>
+      <td>${badge}</td>
+      <td>${escapeHtml(envVar.purpose)}</td>
+    </tr>`
+  }).join("\n")
 
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Ignite MCP — Docs</title>
+  <title>Ignite MCP — Setup &amp; Docs</title>
   <style>
-    :root { color-scheme: light dark; --bg: #fff; --fg: #111; --muted: #555; --border: #e2e2e2; --card: #f7f7f8; --code: #f0f0f2; }
+    :root { color-scheme: light dark; --bg: #fff; --fg: #111; --muted: #555; --border: #e2e2e2; --card: #f7f7f8; --code: #f0f0f2; --link: #1a66d6; --warn-bg: #fff8eb; --warn-border: #e5a93c; }
     @media (prefers-color-scheme: dark) {
-      :root { --bg: #0d0f12; --fg: #eef0f2; --muted: #9aa0a6; --border: #262a31; --card: #15181e; --code: #1d2129; }
+      :root { --bg: #0d0f12; --fg: #eef0f2; --muted: #9aa0a6; --border: #262a31; --card: #15181e; --code: #1d2129; --link: #7cb3ff; --warn-bg: #261e12; --warn-border: #c98b2b; }
     }
     * { box-sizing: border-box; }
     body { margin: 0; padding: 2rem 1.25rem 4rem; background: var(--bg); color: var(--fg); font: 15px/1.6 system-ui, -apple-system, sans-serif; }
-    main { max-width: 880px; margin: 0 auto; }
+    a { color: var(--link); }
+    main { max-width: 900px; margin: 0 auto; }
     h1 { margin: 0 0 0.25rem; font-size: 1.75rem; }
-    h2 { margin: 2rem 0 0.75rem; font-size: 1.15rem; border-bottom: 1px solid var(--border); padding-bottom: 0.35rem; }
+    h2 { margin: 2.25rem 0 0.75rem; font-size: 1.2rem; border-bottom: 1px solid var(--border); padding-bottom: 0.35rem; }
+    h3 { margin: 1.4rem 0 0.5rem; font-size: 1.02rem; }
     p, li { color: var(--fg); }
+    ol, ul { padding-left: 1.35rem; margin: 0.5rem 0 0.9rem; }
+    li { margin: 0.35rem 0; }
     .subtitle { color: var(--muted); margin: 0 0 1.25rem; }
-    .links { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1.5rem; font-size: 0.9rem; }
-    .links a { color: inherit; text-decoration: none; padding: 0.25rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--card); }
+    .links { display: flex; flex-wrap: wrap; gap: 0.55rem; margin-bottom: 1.5rem; font-size: 0.9rem; }
+    .links a { color: inherit; text-decoration: none; padding: 0.28rem 0.65rem; border: 1px solid var(--border); border-radius: 6px; background: var(--card); }
     .links a:hover { border-color: var(--muted); }
-    .box { padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: 8px; background: var(--card); margin: 0.75rem 0; }
-    code { font: 0.88em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code); padding: 0.12rem 0.35rem; border-radius: 4px; }
-    pre { margin: 0.75rem 0; padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: 8px; background: var(--card); overflow-x: auto; }
-    pre code { background: none; padding: 0; }
-    .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+    .box { padding: 0.95rem 1.05rem; border: 1px solid var(--border); border-radius: 8px; background: var(--card); margin: 0.75rem 0; }
+    .warn { padding: 0.95rem 1.05rem; border: 1px solid var(--warn-border); border-left-width: 4px; border-radius: 8px; background: var(--warn-bg); margin: 0.85rem 0; }
+    code { font: 0.88em/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code); padding: 0.12rem 0.35rem; border-radius: 4px; overflow-wrap: anywhere; }
+    pre { margin: 0.65rem 0 0.9rem; padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: 8px; background: var(--card); overflow-x: auto; max-width: 100%; }
+    pre code { background: none; padding: 0; overflow-wrap: normal; white-space: pre; }
+    .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 0.5rem 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; min-width: 560px; }
     th, td { text-align: left; padding: 0.55rem 0.65rem; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { color: var(--muted); font-weight: 600; }
-    .badge { display: inline-block; font-size: 0.75rem; font-weight: 600; padding: 0.1rem 0.45rem; border-radius: 999px; }
+    th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+    td code { overflow-wrap: normal; }
+    .badge { display: inline-block; font-size: 0.75rem; font-weight: 600; padding: 0.1rem 0.45rem; border-radius: 999px; white-space: nowrap; }
     .badge.read { background: #1e7e3422; color: #28a745; }
     .badge.write { background: #dc354522; color: #e55353; }
+    @media (max-width: 640px) {
+      body { padding: 1.25rem 0.9rem 3rem; font-size: 14.5px; }
+      h1 { font-size: 1.45rem; }
+      h2 { font-size: 1.1rem; }
+    }
   </style>
 </head>
 <body>
   <main>
     <h1>Ignite MCP</h1>
-    <p class="subtitle">Streamable HTTP MCP server for the Ignite Barbell student panel on Gimnasys.</p>
+    <p class="subtitle">MCP server (Streamable HTTP &amp; stdio) for the Ignite Barbell student panel on Gimnasys.</p>
 
     <div class="links">
+      <a href="#setup-vercel">Deploy on Vercel</a>
+      <a href="#setup-stdio">Run locally (stdio)</a>
+      <a href="#env-vars">Environment variables</a>
+      <a href="#tools">Tools (${TOOLS.length})</a>
+      <a href="#security">Security</a>
       <a href="${safeOrigin}/docs?format=json">JSON docs</a>
       <a href="${safeOrigin}/openapi.json">OpenAPI v${escapeHtml(openapi.info.version)}</a>
       <a href="${REPO_URL}">GitHub repo</a>
@@ -201,32 +342,107 @@ const buildDocsHtml = (origin: string): string => {
     <h2>Endpoint &amp; Authentication</h2>
     <div class="box">
       <p style="margin:0 0 0.5rem"><strong>MCP Endpoint:</strong> <code>POST ${safeMcpUrl}</code></p>
-      <p style="margin:0"><strong>Auth:</strong> Single-user static Bearer token (<code>Authorization: Bearer &lt;MCP_AUTH_TOKEN&gt;</code>). No interactive OAuth flow. Fails closed with <code>500</code> if <code>MCP_AUTH_TOKEN</code> is unset; otherwise unauthenticated requests (including opening <code>/api/mcp</code> in a browser) return <code>401</code> and authenticated non-<code>POST</code> requests return <code>405</code>. To connect your own Ignite account, deploy your own copy or run locally via stdio.</p>
+      <p style="margin:0"><strong>Auth:</strong> Single-user static Bearer token (<code>Authorization: Bearer &lt;MCP_AUTH_TOKEN&gt;</code>). No interactive OAuth flow. Fails closed with <code>500</code> if <code>MCP_AUTH_TOKEN</code> is unset; otherwise unauthenticated requests (including opening <code>/api/mcp</code> in a browser) return <code>401</code> and authenticated non-<code>POST</code> requests return <code>405</code>. To connect your own Ignite account, deploy your own copy on Vercel or run locally over stdio below.</p>
     </div>
 
-    <h2>MCP Client Config</h2>
-    <pre><code>${clientConfig}</code></pre>
+    <h2>End-to-End Setup</h2>
+    <p>Choose either remote hosting on Vercel (recommended for web/mobile MCP clients) or local execution over stdio.</p>
 
-    <h2>Quick Test (curl)</h2>
-    <p>Direct HTTP calls require <code>Authorization</code>, <code>Content-Type: application/json</code>, and <code>Accept: application/json, text/event-stream</code>:</p>
-    <pre><code>curl -sS ${safeMcpUrl} \\
+    <h3 id="setup-vercel">Path 1 — Deploy your own copy on Vercel (Remote Streamable HTTP)</h3>
+    <ol>
+      <li><strong>Fork or import the repo:</strong> import <a href="${REPO_URL}"><code>jcarugati/ignite-mcp</code></a> into Vercel using the <strong>Node.js 24+</strong> runtime. <code>vercel.json</code> runs <code>npm run typecheck &amp;&amp; npm run build</code> automatically.</li>
+      <li><strong>Generate a strong Bearer token</strong> for <code>MCP_AUTH_TOKEN</code>:
+        <pre><code>openssl rand -hex 32</code></pre>
+      </li>
+      <li><strong>Set Sensitive Environment Variables</strong> in Vercel for <strong>Production</strong> and <strong>Preview</strong>:
+        <ul>
+          <li><code>IGNITE_USERNAME</code> — your Ignite Barbell student username.</li>
+          <li><code>IGNITE_PASSWORD</code> — your Ignite Barbell student password.</li>
+          <li><code>MCP_AUTH_TOKEN</code> — the random Bearer token generated above.</li>
+          <li><code>IGNITE_CHECKIN_CODE</code> <em>(optional)</em> — the <code>c</code> query parameter from the gym entrance QR URL (<code>/ignite/ingreso?c=&lt;code_placeholder&gt;</code>), used as the default when <code>check_in</code> is called without <code>code</code>. Never commit real codes.</li>
+        </ul>
+        <p class="subtitle" style="margin:0.35rem 0 0">Warm Vercel instances reuse the in-memory <code>gs_ignite</code> cookie across requests; cold starts re-login automatically.</p>
+      </li>
+      <li><strong>Deploy and smoke-test</strong> with <code>curl</code> (direct HTTP calls require <code>Authorization</code>, <code>Content-Type: application/json</code>, and <code>Accept: application/json, text/event-stream</code>):
+        <pre><code>export IGNITE_MCP_TOKEN="&lt;your-MCP_AUTH_TOKEN&gt;"
+curl -sS https://&lt;your-app&gt;.vercel.app/api/mcp \\
   -H "Authorization: Bearer \${IGNITE_MCP_TOKEN}" \\
   -H "Content-Type: application/json" \\
   -H "Accept: application/json, text/event-stream" \\
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'</code></pre>
+        <p class="subtitle" style="margin:0">Against this deployment, replace the URL with <code>${safeMcpUrl}</code>. Expect HTTP <code>200</code> listing all ${TOOLS.length} tools including <code>check_in</code>.</p>
+      </li>
+      <li><strong>Configure your MCP client (Claude, Cursor, Hermes, etc.):</strong>
+        <pre><code>${ownHttpClientConfig}</code></pre>
+      </li>
+    </ol>
 
-    <h2>Tools (${TOOLS.length})</h2>
+    <h3 id="setup-stdio">Path 2 — Run locally via stdio</h3>
+    <ol>
+      <li><strong>Clone, install, and build</strong> (requires Node.js 24+):
+        <pre><code>git clone ${REPO_URL}.git
+cd ignite-mcp
+npm install
+npm run build</code></pre>
+      </li>
+      <li><strong>Choose an Ignite authentication mode:</strong>
+        <ul>
+          <li><strong>Option A — Username &amp; password (recommended):</strong> set <code>IGNITE_USERNAME</code> and <code>IGNITE_PASSWORD</code>. The server logs in via <code>/ignite/login</code>, keeps <code>gs_ignite</code> in memory only, and automatically re-logs in once on session expiry.</li>
+          <li><strong>Option B — Browser session cookie (<code>IGNITE_SESSION_COOKIE</code>):</strong> Gimnasys issues <strong>no JSON or Bearer token</strong>; authentication is the <code>gs_ignite</code> web cookie (which grants <strong>full account access</strong>, equivalent to your password):
+            <ol>
+              <li>Log in at <code>https://gimnasys.com/ignite</code> in a desktop browser.</li>
+              <li>Copy the <code>gs_ignite</code> cookie value:
+                <ul>
+                  <li><strong>Chrome / Chromium:</strong> DevTools → <strong>Application</strong> → <strong>Cookies</strong> → <code>https://gimnasys.com</code> → <code>gs_ignite</code>.</li>
+                  <li><strong>Firefox:</strong> DevTools → <strong>Storage</strong> → <strong>Cookies</strong> → <code>https://gimnasys.com</code> → <code>gs_ignite</code>.</li>
+                  <li><strong>Network tab (any browser):</strong> click any <code>/ignite/api/</code> request and copy its <code>Cookie</code> request header.</li>
+                </ul>
+              </li>
+              <li>Pass it via <code>IGNITE_SESSION_COOKIE="gs_ignite=&lt;value&gt;"</code>. When set without username/password, <code>/login</code> is skipped and expired cookies fail with a clear prompt to copy a fresh cookie.</li>
+            </ol>
+          </li>
+        </ul>
+      </li>
+      <li><strong>Optional check-in code:</strong> set <code>IGNITE_CHECKIN_CODE</code> to the <code>c</code> query parameter from <code>/ignite/ingreso?c=&lt;code_placeholder&gt;</code> so <code>check_in</code> can run without passing <code>code</code> each time.</li>
+      <li><strong>Configure your stdio MCP client</strong> (inject secrets from your shell or secret manager instead of committing plaintext files):
+        <pre><code>${stdioClientConfig}</code></pre>
+        <p class="subtitle" style="margin:0">For cookie mode, replace <code>IGNITE_USERNAME</code> and <code>IGNITE_PASSWORD</code> with <code>"IGNITE_SESSION_COOKIE": "gs_ignite=&lt;value&gt;"</code>.</p>
+      </li>
+    </ol>
+
+    <h2 id="env-vars">Environment Variables</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Variable</th><th>Required</th><th>Sensitivity</th><th>Purpose</th></tr>
+        </thead>
+        <tbody>
+          ${envRows}
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="tools">Tools (${TOOLS.length})</h2>
     <div class="table-wrap">
       <table>
         <thead>
           <tr><th>Tool</th><th>Mode</th><th>Upstream route</th><th>Input</th><th>Description</th></tr>
         </thead>
         <tbody>
-          ${rows}
+          ${toolRows}
         </tbody>
       </table>
     </div>
     <p class="subtitle" style="margin-top:0.75rem">Booking dates/times have no timezone (interpret as <code>America/Argentina/Buenos_Aires</code>); notification timestamps are UTC. Booking write tools confirm state via <code>GET /api/mis-turnos</code>; <code>check_in</code> parses the <code>.g-ingreso</code> card without logging or echoing the code. Write tools never auto-retry on timeout or ambiguous responses.</p>
+
+    <h2 id="security">Security &amp; Write Safety</h2>
+    <div class="warn">
+      <ul style="margin:0">
+        <li><strong>Protect secrets:</strong> never paste or commit Ignite passwords, <code>gs_ignite</code> session cookies, <code>MCP_AUTH_TOKEN</code>, or real gym entrance QR check-in codes in git, plaintext configs, chat messages, or logs.</li>
+        <li><strong>Session cookie = password:</strong> Gimnasys has no Bearer/JSON API token; <code>gs_ignite</code> grants full access to your Ignite account.</li>
+        <li><strong>Destructive write tools:</strong> <code>book_slot</code>, <code>cancel_booking</code>, and <code>check_in</code> mutate real gym bookings or attendance (<code>readOnlyHint: false</code>, <code>destructiveHint: true</code>). Only invoke them when explicitly requested by the user, and never run them against live <code>gimnasys.com</code> in automated tests.</li>
+      </ul>
+    </div>
   </main>
 </body>
 </html>`

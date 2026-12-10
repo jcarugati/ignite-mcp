@@ -1764,26 +1764,50 @@ describe("Vercel Streamable HTTP handler (api/mcp.ts)", () => {
 })
 
 describe("Public docs endpoint (api/docs.ts)", () => {
-  it("serves clear HTML docs at / and /docs with all tools and links", async () => {
-    const res = docsEndpoint.fetch(
-      new Request("https://ignite-mcp.vercel.app/docs", {
-        method: "GET",
-        headers: { accept: "text/html,application/xhtml+xml" }
-      })
-    )
-    assert.equal(res.status, 200)
-    assert.match(res.headers.get("content-type") ?? "", /^text\/html/i)
-    const html = await res.text()
-    assert.match(html, /https:\/\/ignite-mcp\.vercel\.app\/api\/mcp/)
-    assert.match(html, /Authorization: Bearer/)
-    assert.match(html, /\/openapi\.json/)
-    assert.match(html, /list_my_bookings/)
-    assert.match(html, /book_slot/)
-    assert.match(html, /check_in/)
-    assert.match(html, /list_news/)
+  it("serves clear HTML docs at / and /docs with all tools, links, and E2E setup guide", async () => {
+    for (const url of ["https://ignite-mcp.vercel.app/", "https://ignite-mcp.vercel.app/docs"]) {
+      const res = docsEndpoint.fetch(
+        new Request(url, {
+          method: "GET",
+          headers: { accept: "text/html,application/xhtml+xml" }
+        })
+      )
+      assert.equal(res.status, 200)
+      assert.match(res.headers.get("content-type") ?? "", /^text\/html/i)
+      const html = await res.text()
+      assert.match(html, /https:\/\/ignite-mcp\.vercel\.app\/api\/mcp/)
+      assert.match(html, /Authorization: Bearer/)
+      assert.match(html, /\/openapi\.json/)
+      assert.match(html, /list_my_bookings/)
+      assert.match(html, /book_slot/)
+      assert.match(html, /check_in/)
+      assert.match(html, /list_news/)
+      // Path 1 — Vercel Remote Streamable HTTP setup
+      assert.match(html, /openssl rand -hex 32/)
+      assert.match(html, /IGNITE_USERNAME/)
+      assert.match(html, /IGNITE_PASSWORD/)
+      assert.match(html, /MCP_AUTH_TOKEN/)
+      assert.match(html, /IGNITE_CHECKIN_CODE/)
+      assert.match(html, /\/ignite\/ingreso\?c=/)
+      assert.match(html, /https:\/\/&lt;your-app&gt;\.vercel\.app\/api\/mcp/)
+      assert.match(html, /tools\/list/)
+      assert.match(html, /Claude.*Cursor.*Hermes/i)
+      // Path 2 — Local stdio + browser cookie extraction
+      assert.match(html, /npm run build/)
+      assert.match(html, /IGNITE_SESSION_COOKIE/)
+      assert.match(html, /gs_ignite/)
+      assert.match(html, /Chrome \/ Chromium.*Application.*Cookies/i)
+      assert.match(html, /Firefox.*Storage.*Cookies/i)
+      assert.match(html, /Network tab/i)
+      assert.match(html, /dist\/index\.js/)
+      // Security warnings
+      assert.match(html, /no JSON or Bearer token/i)
+      assert.match(html, /full account access/i)
+      assert.match(html, /destructiveHint: true/)
+    }
   })
 
-  it("serves machine-readable JSON docs matching all MCP tools", async () => {
+  it("serves machine-readable JSON docs matching all MCP tools and E2E setup metadata", async () => {
     const fake = await startFakeIgniteServer()
     const runtime = makeRuntime({
       baseUrl: fake.baseUrl,
@@ -1808,6 +1832,12 @@ describe("Public docs endpoint (api/docs.ts)", () => {
       const json = (await res.json()) as {
         endpoint: string
         tools: Array<{ name: string; mutates: boolean }>
+        envVars: Array<{ name: string; sensitive: boolean }>
+        setup: {
+          vercelRemoteHttp: { sensitiveEnvVars: Array<string>; tokenCommand: string }
+          localStdio: { authOptions: Array<string>; optionalCheckInEnv: string }
+        }
+        security: Array<string>
         links: { openapi: string }
       }
       assert.equal(json.endpoint, "https://ignite-mcp.vercel.app/api/mcp")
@@ -1816,6 +1846,21 @@ describe("Public docs endpoint (api/docs.ts)", () => {
         json.tools.map((t) => t.name).sort(),
         liveTools.map((t) => t.name).sort()
       )
+      const envNames = new Set(json.envVars.map((e) => e.name))
+      for (const expected of [
+        "IGNITE_USERNAME",
+        "IGNITE_PASSWORD",
+        "IGNITE_SESSION_COOKIE",
+        "MCP_AUTH_TOKEN",
+        "IGNITE_CHECKIN_CODE"
+      ]) {
+        assert.ok(envNames.has(expected), `expected ${expected} in JSON docs envVars`)
+      }
+      assert.equal(json.setup.vercelRemoteHttp.tokenCommand, "openssl rand -hex 32")
+      assert.ok(json.setup.vercelRemoteHttp.sensitiveEnvVars.includes("IGNITE_CHECKIN_CODE"))
+      assert.equal(json.setup.localStdio.optionalCheckInEnv, "IGNITE_CHECKIN_CODE")
+      assert.ok(json.setup.localStdio.authOptions.some((o) => o.includes("IGNITE_SESSION_COOKIE") && o.includes("gs_ignite")))
+      assert.ok(json.security.length >= 3)
     } finally {
       await client.close()
       await server.close()
