@@ -6,8 +6,9 @@ import {
   HttpClientRequest,
   type HttpClientResponse
 } from "effect/http"
+import { type CheckInResult, parseCheckInHtml } from "./checkin.ts"
 import { type NewsItem, isLoginFormHtml, parseNewsHtml } from "./news.ts"
-import { decodeDateRange, decodeIsoDate, decodePositiveInt } from "./validation.ts"
+import { decodeDateRange, decodeIsoDate, decodeNonEmptyCode, decodePositiveInt } from "./validation.ts"
 
 export const DEFAULT_BASE_URL = "https://gimnasys.com/ignite"
 export const SESSION_COOKIE_NAME = "gs_ignite"
@@ -48,6 +49,7 @@ export interface IgniteClientConfig {
   readonly username?: Redacted.Redacted<string>
   readonly password?: Redacted.Redacted<string>
   readonly sessionCookie?: Redacted.Redacted<string>
+  readonly checkInCode?: Redacted.Redacted<string>
   readonly requestTimeoutMs?: number
 }
 
@@ -56,11 +58,13 @@ export const configFromEnv = (env: NodeJS.ProcessEnv = process.env): IgniteClien
   const username = env["IGNITE_USERNAME"]
   const password = env["IGNITE_PASSWORD"]
   const sessionCookie = env["IGNITE_SESSION_COOKIE"]
+  const checkInCode = env["IGNITE_CHECKIN_CODE"]?.trim()
   return {
     ...(baseUrl ? { baseUrl } : {}),
     ...(username ? { username: Redacted.make(username) } : {}),
     ...(password ? { password: Redacted.make(password) } : {}),
-    ...(sessionCookie ? { sessionCookie: Redacted.make(sessionCookie) } : {})
+    ...(sessionCookie ? { sessionCookie: Redacted.make(sessionCookie) } : {}),
+    ...(checkInCode ? { checkInCode: Redacted.make(checkInCode) } : {})
   }
 }
 
@@ -213,6 +217,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
   readonly listNews: Effect.Effect<ReadonlyArray<NewsItem>, IgniteClientError>
   bookSlot(idTurnoDisponibilidad: number): Effect.Effect<WriteResult, IgniteClientError>
   cancelBooking(idReservaTurno: number): Effect.Effect<WriteResult, IgniteClientError>
+  checkIn(code?: string): Effect.Effect<CheckInResult, IgniteClientError>
 }>()("ignite-mcp/IgniteClient") {
   static readonly makeLayer = (config: IgniteClientConfig): Layer.Layer<IgniteClient, IgniteConfigError> =>
     Layer.effect(
@@ -229,6 +234,8 @@ export class IgniteClient extends Context.Service<IgniteClient, {
         const username = config.username
         const password = config.password
         const sessionCookie = config.sessionCookie
+        const rawCheckInCode = config.checkInCode !== undefined ? Redacted.value(config.checkInCode).trim() : ""
+        const defaultCheckInCode = rawCheckInCode.length > 0 ? Redacted.make(rawCheckInCode) : undefined
 
         const hasUsername = username !== undefined && Redacted.value(username).length > 0
         const hasPassword = password !== undefined && Redacted.value(password).length > 0
@@ -471,7 +478,8 @@ export class IgniteClient extends Context.Service<IgniteClient, {
 
         const sendHtmlOnce = (
           state: SessionState,
-          path: string
+          path: string,
+          urlParams?: Record<string, string>
         ): Effect.Effect<
           | { readonly _tag: "ok"; readonly html: string }
           | { readonly _tag: "expired"; readonly reason: "redirect" | "login-page" },
@@ -479,6 +487,9 @@ export class IgniteClient extends Context.Service<IgniteClient, {
         > =>
           Effect.gen(function*() {
             let req = HttpClientRequest.get(path).pipe(HttpClientRequest.setHeader("accept", "text/html"))
+            if (urlParams !== undefined) {
+              req = HttpClientRequest.setUrlParams(req, urlParams)
+            }
             if (state.mode === "cookie") {
               req = HttpClientRequest.setHeader(req, "cookie", Redacted.value(state.cookie))
             }
@@ -534,14 +545,15 @@ export class IgniteClient extends Context.Service<IgniteClient, {
           })
 
         const getHtml = Effect.fn("IgniteClient.getHtml")(function*(
-          path: string
+          path: string,
+          urlParams?: Record<string, string>
         ): Effect.fn.Return<string, IgniteAuthError | IgniteApiError> {
           let state = yield* Ref.get(sessionRef)
           if (state.mode === "login" && !state.authenticated) {
             state = yield* performLogin(state.generation)
           }
 
-          const first = yield* sendHtmlOnce(state, path)
+          const first = yield* sendHtmlOnce(state, path, urlParams)
           if (first._tag === "ok") {
             return first.html
           }
@@ -553,7 +565,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
           }
 
           const refreshedState = yield* performLogin(state.generation)
-          const second = yield* sendHtmlOnce(refreshedState, path)
+          const second = yield* sendHtmlOnce(refreshedState, path, urlParams)
           if (second._tag === "ok") {
             return second.html
           }
@@ -805,6 +817,33 @@ export class IgniteClient extends Context.Service<IgniteClient, {
           )
         })
 
+        const checkIn = Effect.fn("IgniteClient.checkIn")(function*(code?: string) {
+          let resolvedCode: string
+          if (code !== undefined) {
+            const validCode = yield* decodeNonEmptyCode(code).pipe(
+              Effect.mapError(() =>
+                new IgniteValidationError({ message: "code must be a non-empty string." })
+              )
+            )
+            resolvedCode = validCode.trim()
+          } else if (defaultCheckInCode !== undefined) {
+            resolvedCode = Redacted.value(defaultCheckInCode)
+          } else {
+            return yield* new IgniteConfigError({
+              message: "Missing check-in code: provide code or set IGNITE_CHECKIN_CODE."
+            })
+          }
+
+          const html = yield* getHtml("/ingreso", { c: resolvedCode })
+          const parsed = parseCheckInHtml(html)
+          if (parsed === null) {
+            return yield* new IgniteApiError({
+              message: "Unexpected HTML response from /ingreso: missing .g-ingreso card."
+            })
+          }
+          return parsed
+        })
+
         return IgniteClient.of({
           listMyBookings,
           getAvailability,
@@ -814,7 +853,8 @@ export class IgniteClient extends Context.Service<IgniteClient, {
           listNotifications,
           listNews,
           bookSlot,
-          cancelBooking
+          cancelBooking,
+          checkIn
         })
       })
     ).pipe(Layer.provide(manualFetchLayer))

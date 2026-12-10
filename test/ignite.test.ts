@@ -13,8 +13,10 @@ import mcpEndpoint, { createMcpHttpHandler } from "../api/mcp.ts"
 import {
   IgniteClient,
   type IgniteClientConfig,
-  type IgniteClientError
+  type IgniteClientError,
+  configFromEnv
 } from "../src/client.ts"
+import { parseCheckInHtml } from "../src/checkin.ts"
 import { createIgniteMcpServer } from "../src/server.ts"
 import { isLoginFormHtml, parseNewsHtml } from "../src/news.ts"
 
@@ -265,6 +267,36 @@ const startFakeIgniteServer = async (options: FakeServerOptions = {}) => {
       state.bookings.splice(index, 1)
       res.writeHead(200, { "content-type": "application/json" })
       res.end(JSON.stringify({ saldo: { disponibles: 2, hasta: "2026-12-31" } }))
+      return
+    }
+
+    if (recorded.method === "GET" && recorded.path === "/ignite/ingreso") {
+      const code = recorded.query["c"]
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      if (code === "FAKE-OK-CODE" || code === "FAKE+CODE/1&2=3") {
+        res.end(`<!doctype html><html><body><div class="g-ingreso ok">
+          <div class="g-ingreso-icono">&#10003;</div>
+          <div class="g-ingreso-titulo">&iexcl;Ingreso registrado!</div>
+          <div class="g-ingreso-nombre">Juan P&eacute;rez</div>
+          <div class="g-ingreso-plan">Plan Full</div>
+          <div class="g-ingreso-detalle">Tu asistencia qued&oacute; registrada.<br>Buen entrenamiento.</div>
+        </div></body></html>`)
+        return
+      }
+      if (code === "FAKE-AVISO-CODE") {
+        res.end(`<!doctype html><html><body><div class="g-ingreso aviso">
+          <div class="g-ingreso-icono">!</div>
+          <div class="g-ingreso-titulo">Ya registraste tu ingreso</div>
+          <div class="g-ingreso-nombre">Juan P&eacute;rez</div>
+          <div class="g-ingreso-detalle">Ya ten&eacute;s un ingreso hoy.</div>
+        </div></body></html>`)
+        return
+      }
+      res.end(`<!doctype html><html><body><div class="g-ingreso rechazado">
+        <div class="g-ingreso-icono">✕</div>
+        <div class="g-ingreso-titulo">QR inv&aacute;lido</div>
+        <div class="g-ingreso-detalle">Este QR no es el de la entrada del gimnasio. Ped&iacute; ayuda en recepci&oacute;n.</div>
+      </div></body></html>`)
       return
     }
 
@@ -1009,13 +1041,278 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
   })
 })
 
+describe("check_in HTML parser and client", () => {
+  it("parses ok, aviso, rechazado, unknown, and missing .g-ingreso HTML cards", () => {
+    const ok = parseCheckInHtml(`<main>
+      <div class="g-ingreso ok" data-test="1">
+        <div class="g-ingreso-icono">✓</div>
+        <div class="g-ingreso-titulo">&iexcl;Ingreso registrado!</div>
+        <div class="g-ingreso-nombre">Mar&iacute;a &amp; Jos&eacute;</div>
+        <div class="g-ingreso-plan">Pase Libre</div>
+        <div class="g-ingreso-detalle"><div>Turno 18:00</div><div>¡A entrenar!</div></div>
+      </div>
+    </main>`)
+    assert.deepEqual(ok, {
+      status: "ok",
+      ok: true,
+      title: "¡Ingreso registrado!",
+      detail: "Turno 18:00¡A entrenar!",
+      studentName: "María & José",
+      plan: "Pase Libre"
+    })
+
+    const aviso = parseCheckInHtml(`<div class='card g-ingreso aviso'>
+      <div class="g-ingreso-titulo">Aviso</div>
+      <div class="g-ingreso-nombre">Juan</div>
+      <div class="g-ingreso-detalle">Ingreso repetido.</div>
+    </div>`)
+    assert.deepEqual(aviso, {
+      status: "aviso",
+      ok: false,
+      title: "Aviso",
+      detail: "Ingreso repetido.",
+      studentName: "Juan"
+    })
+    assert.equal("plan" in (aviso ?? {}), false)
+
+    const rechazado = parseCheckInHtml(`<div class="g-ingreso rechazado">
+      <div class="g-ingreso-icono">✕</div>
+      <div class="g-ingreso-titulo">QR inválido</div>
+      <div class="g-ingreso-detalle">Este QR no es el de la entrada del gimnasio. Pedí ayuda en recepción.</div>
+    </div>`)
+    assert.deepEqual(rechazado, {
+      status: "rechazado",
+      ok: false,
+      title: "QR inválido",
+      detail: "Este QR no es el de la entrada del gimnasio. Pedí ayuda en recepción."
+    })
+    assert.equal("studentName" in (rechazado ?? {}), false)
+    assert.equal("plan" in (rechazado ?? {}), false)
+
+    const unknown = parseCheckInHtml(`<div class="g-ingreso otro">
+      <div class="g-ingreso-titulo">Estado nuevo</div>
+      <div class="g-ingreso-detalle">Detalle</div>
+    </div>`)
+    assert.deepEqual(unknown, {
+      status: "unknown",
+      ok: false,
+      title: "Estado nuevo",
+      detail: "Detalle"
+    })
+
+    assert.equal(parseCheckInHtml("<html><body><div class='g-ingreso-wrapper'><p>Sin tarjeta</p></div></body></html>"), null)
+    assert.equal(parseCheckInHtml("<html><body><h1>Error</h1></body></html>"), null)
+  })
+
+  it("supports explicit code param, IGNITE_CHECKIN_CODE fallback, validation, and missing-both errors", async () => {
+    const fake = await startFakeIgniteServer()
+    const envRuntime = ManagedRuntime.make(
+      IgniteClient.makeLayer(
+        configFromEnv({
+          IGNITE_BASE_URL: fake.baseUrl,
+          IGNITE_USERNAME: "student@example.com",
+          IGNITE_PASSWORD: "s3cr3t! $pass",
+          IGNITE_CHECKIN_CODE: "  FAKE-OK-CODE  "
+        })
+      )
+    )
+    const noCodeRuntime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass")
+    })
+
+    try {
+      // Uses IGNITE_CHECKIN_CODE fallback when code is omitted.
+      const fromEnv = await envRuntime.runPromise(IgniteClient.use((c) => c.checkIn()))
+      assert.deepEqual(fromEnv, {
+        status: "ok",
+        ok: true,
+        title: "¡Ingreso registrado!",
+        detail: "Tu asistencia quedó registrada.\nBuen entrenamiento.",
+        studentName: "Juan Pérez",
+        plan: "Plan Full"
+      })
+      assert.doesNotMatch(JSON.stringify(fromEnv), /FAKE-OK-CODE/)
+
+      // Explicit code overrides IGNITE_CHECKIN_CODE and preserves special characters via URL encoding.
+      const override = await envRuntime.runPromise(IgniteClient.use((c) => c.checkIn("  FAKE+CODE/1&2=3  ")))
+      assert.equal(override.status, "ok")
+      assert.equal(override.ok, true)
+
+      const aviso = await envRuntime.runPromise(IgniteClient.use((c) => c.checkIn("FAKE-AVISO-CODE")))
+      assert.equal(aviso.status, "aviso")
+      assert.equal(aviso.ok, false)
+
+      const rejected = await envRuntime.runPromise(IgniteClient.use((c) => c.checkIn("BAD-CODE")))
+      assert.equal(rejected.status, "rechazado")
+      assert.equal(rejected.ok, false)
+      assert.equal(rejected.title, "QR inválido")
+
+      const ingresoReqs = fake.state.requests.filter((r) => r.path === "/ignite/ingreso")
+      assert.deepEqual(
+        ingresoReqs.map((r) => r.query["c"]),
+        ["FAKE-OK-CODE", "FAKE+CODE/1&2=3", "FAKE-AVISO-CODE", "BAD-CODE"]
+      )
+
+      const countBeforeInvalid = fake.state.requests.length
+
+      // Explicit blank code fails validation and does NOT fall back to IGNITE_CHECKIN_CODE.
+      for (const blank of ["", "   "]) {
+        const blankExit = await envRuntime.runPromiseExit(IgniteClient.use((c) => c.checkIn(blank)))
+        const blankErr = expectFailure(blankExit)
+        assert.equal(blankErr._tag, "IgniteValidationError")
+      }
+
+      // Missing both code and IGNITE_CHECKIN_CODE fails cleanly before making any HTTP call.
+      const missingExit = await noCodeRuntime.runPromiseExit(IgniteClient.use((c) => c.checkIn()))
+      const missingErr = expectFailure(missingExit)
+      assert.equal(missingErr._tag, "IgniteConfigError")
+      assert.match(missingErr.message, /IGNITE_CHECKIN_CODE/)
+      assert.equal(fake.state.requests.length, countBeforeInvalid)
+    } finally {
+      await envRuntime.dispose()
+      await noCodeRuntime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("handles 302 session expiry on /ingreso without following redirect silently", async () => {
+    const fake = await startFakeIgniteServer({
+      onApiRequest: (req, res, state) => {
+        if (req.path === "/ignite/ingreso") {
+          const cookies = parseCookieHeader(req.cookie)
+          const session = cookies["gs_ignite"]
+          if (!session || !state.validSessions.has(session)) {
+            res.writeHead(302, { location: "/ignite/login?next=/ignite/ingreso" })
+            res.end()
+            return true
+          }
+        }
+        return false
+      }
+    })
+    const loginRuntime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass"),
+      checkInCode: Redacted.make("FAKE-OK-CODE")
+    })
+    const cookieRuntime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      sessionCookie: Redacted.make("gs_ignite=expired-cookie"),
+      checkInCode: Redacted.make("FAKE-OK-CODE")
+    })
+
+    try {
+      await loginRuntime.runPromise(IgniteClient.use((c) => c.listMyBookings))
+      fake.state.validSessions.clear()
+
+      const res = await loginRuntime.runPromise(IgniteClient.use((c) => c.checkIn()))
+      assert.equal(res.status, "ok")
+      assert.equal(res.ok, true)
+
+      const loginPosts = fake.state.requests.filter((r) => r.method === "POST" && r.path === "/ignite/login")
+      const ingresoCalls = fake.state.requests.filter((r) => r.path === "/ignite/ingreso")
+      assert.equal(loginPosts.length, 2)
+      assert.equal(ingresoCalls.length, 2)
+
+      // Cookie-only mode fails with IgniteAuthError and never calls /login.
+      const loginCountBeforeCookie = fake.state.requests.filter((r) => r.path === "/ignite/login").length
+      const cookieExit = await cookieRuntime.runPromiseExit(IgniteClient.use((c) => c.checkIn()))
+      const cookieErr = expectFailure(cookieExit)
+      assert.equal(cookieErr._tag, "IgniteAuthError")
+      assert.match(cookieErr.message, /IGNITE_SESSION_COOKIE/)
+      assert.doesNotMatch(cookieErr.message, /FAKE-OK-CODE|\?c=/)
+      assert.equal(
+        fake.state.requests.filter((r) => r.path === "/ignite/login").length,
+        loginCountBeforeCookie
+      )
+    } finally {
+      await loginRuntime.dispose()
+      await cookieRuntime.dispose()
+      await fake.close()
+    }
+  })
+
+  it("never leaks check-in code or query string in errors and does not retry non-auth failures", async () => {
+    const secretCode = "SECRET-FAKE-QR-98765"
+    let mode: "500" | "timeout" | "non-html" | "missing-card" | "expired-loop" = "500"
+    let ingresoAttempts = 0
+
+    const fake = await startFakeIgniteServer({
+      onApiRequest: async (req, res) => {
+        if (req.path !== "/ignite/ingreso") return false
+        ingresoAttempts++
+        if (mode === "500") {
+          res.writeHead(500, { "content-type": "text/plain" })
+          res.end(`Internal error for ${secretCode}`)
+          return true
+        }
+        if (mode === "timeout") {
+          await new Promise((resolve) => setTimeout(resolve, 250))
+          if (!res.writableEnded) {
+            res.writeHead(200, { "content-type": "text/html" })
+            res.end(`<div class="g-ingreso ok"><div class="g-ingreso-titulo">OK</div></div>`)
+          }
+          return true
+        }
+        if (mode === "non-html") {
+          res.writeHead(200, { "content-type": "application/json" })
+          res.end(JSON.stringify({ code: secretCode }))
+          return true
+        }
+        if (mode === "missing-card") {
+          res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          res.end(`<html><body><p>Unexpected page ${secretCode}</p></body></html>`)
+          return true
+        }
+        res.writeHead(302, { location: `/ignite/login?next=/ignite/ingreso?c=${secretCode}` })
+        res.end()
+        return true
+      }
+    })
+
+    const runtime = makeRuntime({
+      baseUrl: fake.baseUrl,
+      username: Redacted.make("student@example.com"),
+      password: Redacted.make("s3cr3t! $pass"),
+      requestTimeoutMs: 80
+    })
+
+    try {
+      for (const nextMode of ["500", "timeout", "non-html", "missing-card"] as const) {
+        mode = nextMode
+        ingresoAttempts = 0
+        const exit = await runtime.runPromiseExit(IgniteClient.use((c) => c.checkIn(secretCode)))
+        const err = expectFailure(exit)
+        assert.equal(err._tag, "IgniteApiError")
+        assert.equal(ingresoAttempts, 1, `must not retry /ingreso on ${nextMode}`)
+        assert.doesNotMatch(err.message, /SECRET-FAKE-QR-98765|\?c=/)
+      }
+
+      mode = "expired-loop"
+      ingresoAttempts = 0
+      const expiredExit = await runtime.runPromiseExit(IgniteClient.use((c) => c.checkIn(secretCode)))
+      const expiredErr = expectFailure(expiredExit)
+      assert.equal(expiredErr._tag, "IgniteAuthError")
+      assert.equal(ingresoAttempts, 2)
+      assert.doesNotMatch(expiredErr.message, /SECRET-FAKE-QR-98765|\?c=/)
+    } finally {
+      await runtime.dispose()
+      await fake.close()
+    }
+  })
+})
+
 describe("MCP server tools and input validation", () => {
-  it("exposes all 9 tools with expected annotations and validates date and id inputs", async () => {
+  it("exposes all 10 tools with expected annotations and validates date, id, and check_in inputs", async () => {
     const fake = await startFakeIgniteServer()
     const runtime = makeRuntime({
       baseUrl: fake.baseUrl,
       username: Redacted.make("student@example.com"),
-      password: Redacted.make("s3cr3t! $pass")
+      password: Redacted.make("s3cr3t! $pass"),
+      checkInCode: Redacted.make("FAKE-OK-CODE")
     })
     const server = createIgniteMcpServer((effect) => runtime.runPromiseExit(effect))
     const client = new Client({ name: "ignite-test-client", version: "0.1.0" })
@@ -1029,6 +1326,7 @@ describe("MCP server tools and input validation", () => {
       assert.deepEqual(Array.from(byName.keys()).sort(), [
         "book_slot",
         "cancel_booking",
+        "check_in",
         "get_availability",
         "get_makeup_credits",
         "get_payment_summary",
@@ -1051,9 +1349,10 @@ describe("MCP server tools and input validation", () => {
         assert.equal(byName.get(ro)?.annotations?.destructiveHint, false)
       }
 
-      for (const rw of ["book_slot", "cancel_booking"]) {
+      for (const rw of ["book_slot", "cancel_booking", "check_in"]) {
         assert.equal(byName.get(rw)?.annotations?.readOnlyHint, false)
         assert.equal(byName.get(rw)?.annotations?.destructiveHint, true)
+        assert.equal(byName.get(rw)?.annotations?.idempotentHint, false)
       }
 
       // Invalid inputs rejected without hitting HTTP server.
@@ -1087,7 +1386,30 @@ describe("MCP server tools and input validation", () => {
       })
       assert.equal(badBookingId.isError, true)
 
+      const blankCheckIn = await client.callTool({
+        name: "check_in",
+        arguments: { code: "   " }
+      })
+      assert.equal(blankCheckIn.isError, true)
+
       assert.equal(fake.state.requests.length, 0)
+
+      // check_in with omitted code falls back to configured checkInCode.
+      const checkInCall = await client.callTool({
+        name: "check_in",
+        arguments: {}
+      })
+      assert.notEqual(checkInCall.isError, true)
+      const checkInText = firstTextContent(checkInCall)
+      assert.doesNotMatch(checkInText, /FAKE-OK-CODE/)
+      assert.deepEqual(JSON.parse(checkInText), {
+        status: "ok",
+        ok: true,
+        title: "¡Ingreso registrado!",
+        detail: "Tu asistencia quedó registrada.\nBuen entrenamiento.",
+        studentName: "Juan Pérez",
+        plan: "Plan Full"
+      })
 
       // Valid leap-day schedule call works.
       const leapCall = await client.callTool({
@@ -1270,6 +1592,7 @@ describe("Vercel Streamable HTTP handler (api/mcp.ts)", () => {
       assert.deepEqual(toolNames, [
         "book_slot",
         "cancel_booking",
+        "check_in",
         "get_availability",
         "get_makeup_credits",
         "get_payment_summary",
@@ -1404,6 +1727,7 @@ describe("Public docs endpoint (api/docs.ts)", () => {
     assert.match(html, /\/openapi\.json/)
     assert.match(html, /list_my_bookings/)
     assert.match(html, /book_slot/)
+    assert.match(html, /check_in/)
     assert.match(html, /list_news/)
   })
 
@@ -1458,6 +1782,7 @@ describe("Public docs endpoint (api/docs.ts)", () => {
     assert.equal(spec.openapi, "3.1.0")
     assert.ok("/api/mis-turnos" in spec.paths)
     assert.ok("/noticias" in spec.paths)
+    assert.ok("/ingreso" in spec.paths)
 
     const headRes = docsEndpoint.fetch(new Request("https://ignite-mcp.vercel.app/docs", { method: "HEAD" }))
     assert.equal(headRes.status, 200)

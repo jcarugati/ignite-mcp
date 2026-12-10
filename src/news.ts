@@ -46,7 +46,7 @@ const decodeHtmlEntities = (input: string): string =>
     return NAMED_ENTITIES.get(entity) ?? NAMED_ENTITIES.get(lower) ?? match
   })
 
-const stripTags = (html: string): string =>
+export const stripTags = (html: string): string =>
   decodeHtmlEntities(
     html
       .replace(/<br\s*\/?>/gi, "\n")
@@ -56,7 +56,7 @@ const stripTags = (html: string): string =>
     .replace(/ *\n */g, "\n")
     .trim()
 
-const classAttrPattern = (className: string): string =>
+export const classAttrPattern = (className: string): string =>
   `\\sclass=(?:"(?:[^"]*\\s)?${className}(?:\\s[^"]*)?"|'(?:[^']*\\s)?${className}(?:\\s[^']*)?')`
 
 // Extract inner HTML of every <div> whose class attribute contains targetClass,

@@ -54,6 +54,17 @@ const cancelBookingInputSchema = z.object({
     .describe("Booking ID from list_my_bookings, NOT the slot ID from list_schedule (positive integer).")
 })
 
+const checkInInputSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(1, "code must be a non-empty string when provided")
+    .optional()
+    .describe(
+      "Optional gym entrance QR check-in code. If omitted, uses the server's IGNITE_CHECKIN_CODE environment variable."
+    )
+})
+
 export type IgniteEffectRunner = <A>(
   effect: Effect.Effect<A, IgniteClientError, IgniteClient>
 ) => Promise<Exit.Exit<A, IgniteClientError>>
@@ -178,6 +189,17 @@ export const createIgniteMcpServer = (runEffect: IgniteEffectRunner): McpServer 
     },
     ({ idReservaTurno }) =>
       runTool(runEffect, IgniteClient.use((client) => client.cancelBooking(idReservaTurno)))
+  )
+
+  server.registerTool(
+    "check_in",
+    {
+      description:
+        "Record real gym attendance check-in (GET /ingreso?c=<code>). Mutates real gym attendance and must ONLY be called when the user explicitly asks to check in. Pass an optional QR code or omit it to use the server's IGNITE_CHECKIN_CODE environment variable. Never logs or echoes the code and never retries after timeout or non-auth errors.",
+      inputSchema: checkInInputSchema,
+      annotations: WRITE_ANNOTATIONS
+    },
+    ({ code }) => runTool(runEffect, IgniteClient.use((client) => client.checkIn(code)))
   )
 
   return server
