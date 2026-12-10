@@ -73,6 +73,13 @@ const TOOLS: ReadonlyArray<DocTool> = [
     input: "idReservaTurno (positive int from list_my_bookings)",
     mutates: true,
     summary: "Cancel a real booking. Requires explicit user authorization."
+  },
+  {
+    name: "check_in",
+    route: "GET /ingreso?c=<code> (HTML)",
+    input: "code? (optional; defaults to IGNITE_CHECKIN_CODE)",
+    mutates: true,
+    summary: "Record real gym attendance check-in. Only call when the user asks to check in."
   }
 ]
 
@@ -208,7 +215,7 @@ const buildDocsHtml = (origin: string): string => {
   -H "Accept: application/json, text/event-stream" \\
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'</code></pre>
 
-    <h2>Tools (9)</h2>
+    <h2>Tools (${TOOLS.length})</h2>
     <div class="table-wrap">
       <table>
         <thead>
@@ -219,7 +226,7 @@ const buildDocsHtml = (origin: string): string => {
         </tbody>
       </table>
     </div>
-    <p class="subtitle" style="margin-top:0.75rem">Booking dates/times have no timezone (interpret as <code>America/Argentina/Buenos_Aires</code>); notification timestamps are UTC. Write tools confirm state via <code>GET /api/mis-turnos</code> and never auto-retry on timeout or ambiguous responses.</p>
+    <p class="subtitle" style="margin-top:0.75rem">Booking dates/times have no timezone (interpret as <code>America/Argentina/Buenos_Aires</code>); notification timestamps are UTC. Booking write tools confirm state via <code>GET /api/mis-turnos</code>; <code>check_in</code> parses the <code>.g-ingreso</code> card without logging or echoing the code. Write tools never auto-retry on timeout or ambiguous responses.</p>
   </main>
 </body>
 </html>`

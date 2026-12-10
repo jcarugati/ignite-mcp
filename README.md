@@ -1,6 +1,6 @@
 # Ignite MCP
 
-MCP server for the Ignite Barbell student panel on Gimnasys (`https://gimnasys.com/ignite`), exposing read-only queries (bookings, availability, schedules, make-up credits, payment summary, notifications, gym news) and two explicit booking-change tools (`book_slot`, `cancel_booking`).
+MCP server for the Ignite Barbell student panel on Gimnasys (`https://gimnasys.com/ignite`), exposing read-only queries (bookings, availability, schedules, make-up credits, payment summary, notifications, gym news) and three explicit state-changing tools (`book_slot`, `cancel_booking`, `check_in`).
 
 ## Problem
 
@@ -8,7 +8,7 @@ The gym panel has no public API. Its frontend calls session-protected JSON route
 
 ## Tools
 
-One stdio MCP server exposing seven read-only tools and two booking-change tools:
+One stdio MCP server exposing seven read-only tools and three state-changing tools:
 
 | Tool | Route | Input | Mutates state |
 |------|-------|-------|---------------|
@@ -21,17 +21,19 @@ One stdio MCP server exposing seven read-only tools and two booking-change tools
 | `list_news` | `GET /noticias` (HTML) | none | No |
 | `book_slot` | `POST /api/reservar` | `idTurnoDisponibilidad` (positive integer from `list_schedule`) | Yes |
 | `cancel_booking` | `POST /api/cancelar` | `idReservaTurno` (positive integer from `list_my_bookings`, **not** the slot ID) | Yes |
+| `check_in` | `GET /ingreso?c=<code>` (HTML) | `code?` (optional trimmed non-empty string; defaults to `IGNITE_CHECKIN_CODE`) | Yes |
 
-### Warning: write tools (`book_slot` and `cancel_booking`)
+### Warning: write tools (`book_slot`, `cancel_booking`, and `check_in`)
 
-- `book_slot` and `cancel_booking` modify real gym bookings and are annotated as destructive (`destructiveHint: true`, `readOnlyHint: false`).
-- **Only call them when the user explicitly authorizes that exact slot.** Automated tests and unattended runs must never invoke them against the live `gimnasys.com` site.
-- They are **not** an atomic reschedule: cancelling one class does not guarantee the replacement slot can be booked.
+- `book_slot`, `cancel_booking`, and `check_in` modify real gym state (class bookings or gym attendance) and are annotated as destructive (`destructiveHint: true`, `readOnlyHint: false`).
+- **Only call them when the user explicitly asks to perform that action** (booking/cancelling that exact slot, or checking in to the gym). Automated tests and unattended runs must never invoke them against the live `gimnasys.com` site.
+- `book_slot` and `cancel_booking` are **not** an atomic reschedule: cancelling one class does not guarantee the replacement slot can be booked.
 - Safety policy:
   - Never auto-retried after a timeout, network error, or ambiguous response (an exact same-origin `302` to `/ignite/login` before the request ran may re-login and retry once).
-  - After every `POST` (success or ambiguous), the server calls `GET /api/mis-turnos` and returns `{ confirmed, response, bookings }` (plus `ambiguous: true` and `error` if the write outcome was ambiguous).
+  - After every booking `POST` (success or ambiguous), the server calls `GET /api/mis-turnos` and returns `{ confirmed, response, bookings }` (plus `ambiguous: true` and `error` if the write outcome was ambiguous).
+  - `check_in` validates the code server-side on `GET /ingreso?c=<code>` (no confirmation POST), parses the `.g-ingreso` HTML card into `{ status, ok, title, detail, studentName?, plan? }`, and never logs or echoes the check-in code or query string.
   - If an error response is JSON with an `error` field, that message is surfaced directly.
-- Note: neither `POST` route has been executed against the live Gimnasys server; their payloads and responses are inferred from the frontend and verified only against the local fake server.
+- Note: neither booking `POST` route nor a real check-in code has been executed against the live Gimnasys server; booking payloads/responses are inferred from the frontend and verified against the local fake server, and `/ingreso` HTML states were verified via a read-only probe without a code (`docs/openapi.json` v0.4.0 predates that read-only probe and keeps `/ingreso` documented as unvisited navigation).
 
 ## Out of scope
 
@@ -44,7 +46,7 @@ One stdio MCP server exposing seven read-only tools and two booking-change tools
 - Requests use `redirect: "manual"`. On API calls, a same-origin `302` to `/ignite/login` (or a non-JSON response on GETs) triggers one re-login and one retry, then fails with a clear error.
 - `Content-Type` must be JSON before parsing JSON GET responses (`list_news` checks `text/html` and parses the `.news-hero` / `.news-card` blocks from `/noticias` because Gimnasys has no `/api/noticias` JSON route). Parsed JSON is passed through with unknown fields preserved (live verification observed `total` as an integer and an extra `rechazado` field on `/api/pagos/resumen`).
 - Booking dates and times carry no timezone (interpret as `America/Argentina/Buenos_Aires`); `list_notifications` timestamps (`fecha_creacion`) are UTC.
-- Credentials and cookies are never written to config files, argv, logs, or tool output.
+- Credentials, cookies, and check-in codes are never written to config files, argv, logs, or tool output.
 
 ## Install
 
@@ -68,6 +70,7 @@ One stdio MCP server exposing seven read-only tools and two booking-change tools
 | `IGNITE_USERNAME` | Yes (login mode) | Ignite Barbell account username. |
 | `IGNITE_PASSWORD` | Yes (login mode) | Ignite Barbell account password. |
 | `IGNITE_SESSION_COOKIE` | Alternative to user/pass | Full `Cookie` header value (`gs_ignite=<value>`) used directly without calling `/login`. |
+| `IGNITE_CHECKIN_CODE` | No | Optional default gym entrance QR check-in code used by `check_in` when `code` is omitted. Treat as sensitive (never commit real values). |
 | `IGNITE_BASE_URL` | No | Overrides `https://gimnasys.com/ignite` (mainly for local testing). |
 
 ### Generic MCP client configuration (stdio)
@@ -101,6 +104,7 @@ The repository includes a stateless Streamable HTTP endpoint at `api/mcp.ts` for
    - `IGNITE_USERNAME` — Ignite Barbell username
    - `IGNITE_PASSWORD` — Ignite Barbell password
    - `MCP_AUTH_TOKEN` — high-entropy Bearer token required by `/api/mcp` (fails closed with HTTP `500` if unset; requests without a matching `Authorization: Bearer <token>` receive HTTP `401`)
+   - `IGNITE_CHECKIN_CODE` *(optional)* — default gym entrance QR check-in code used by `check_in` when `code` is omitted (configure as sensitive; placeholder only in docs)
 3. **Session behavior**: warm instances keep the in-memory `gs_ignite` cookie at module scope and reuse it across requests; cold starts re-login automatically.
 
 ### Remote MCP client configuration (Streamable HTTP)

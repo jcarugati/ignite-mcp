@@ -33,6 +33,13 @@ export const DateRangeSchema = Schema.Struct({
 
 export const PositiveIntSchema = Schema.Int.check(Schema.isGreaterThan(0))
 
+export const NonEmptyCodeSchema = Schema.String.check(
+  Schema.makeFilter((value) =>
+    value.trim().length > 0 ? undefined : "code must be a non-empty string"
+  )
+)
+
 export const decodeIsoDate = Schema.decodeUnknownEffect(IsoDateSchema)
 export const decodeDateRange = Schema.decodeUnknownEffect(DateRangeSchema)
 export const decodePositiveInt = Schema.decodeUnknownEffect(PositiveIntSchema)
+export const decodeNonEmptyCode = Schema.decodeUnknownEffect(NonEmptyCodeSchema)

@@ -46,7 +46,7 @@ const decodeHtmlEntities = (input: string): string =>
     return NAMED_ENTITIES.get(entity) ?? NAMED_ENTITIES.get(lower) ?? match
   })
 
-const stripTags = (html: string): string =>
+export const stripTags = (html: string): string =>
   decodeHtmlEntities(
     html
       .replace(/<br\s*\/?>/gi, "\n")
@@ -56,8 +56,8 @@ const stripTags = (html: string): string =>
     .replace(/ *\n */g, "\n")
     .trim()
 
-const classAttrPattern = (className: string): string =>
-  `\\sclass=(?:"(?:[^"]*\\s)?${className}(?:\\s[^"]*)?"|'(?:[^']*\\s)?${className}(?:\\s[^']*)?')`
+export const classAttrPattern = (className: string): string =>
+  `\\sclass\\s*=\\s*(?:"(?:[^"]*\\s)?${className}(?:\\s[^"]*)?"|'(?:[^']*\\s)?${className}(?:\\s[^']*)?')`
 
 // Extract inner HTML of every <div> whose class attribute contains targetClass,
 // tracking nested <div> tags so child containers do not truncate the block.
@@ -139,9 +139,14 @@ const extractBackgroundImage = (html: string, pageUrl?: string): string | null =
 
 const IGNITE_PAGE_CLASS_RE = new RegExp(classAttrPattern("ignite-page"), "i")
 
-export const isLoginFormHtml = (html: string): boolean =>
-  /<form\b[^>]*\saction=(?:"[^"]*\/login(?:[/?#][^"]*)?"|'[^']*\/login(?:[/?#][^']*)?')[^>]*>/i.test(html) &&
-  !IGNITE_PAGE_CLASS_RE.test(html)
+export const isLoginFormHtml = (html: string): boolean => {
+  const cleaned = html.replace(/<!--[\s\S]*?-->/g, "")
+  return (
+    /<form\b[^>]*\saction\s*=\s*(?:"[^"]*\/login(?:[/?#][^"]*)?"|'[^']*\/login(?:[/?#][^']*)?')[^>]*>/i.test(
+      cleaned
+    ) && !IGNITE_PAGE_CLASS_RE.test(cleaned)
+  )
+}
 
 // shortcut: parses server-rendered .news-hero / .news-card HTML from GET /noticias;
 // upgrade to JSON if Gimnasys adds a /api/noticias endpoint.

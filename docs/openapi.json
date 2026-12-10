@@ -3,7 +3,7 @@
   "info": {
     "title": "Gimnasys / Ignite Barbell • API interna de consulta",
     "version": "0.4.0",
-    "description": "Especificación no oficial del inicio de sesión, las consultas de turnos, pagos, avisos y noticias del panel de alumnos de Ignite Barbell, más dos operaciones que cambian turnos. Verificación: 6 de diciembre de 2026. Los esquemas describen lo observado en el frontend y en pruebas de solo lectura. Los POST de reserva y cancelación no se ejecutaron. No incluye pagos, cambios de perfil ni funciones de administración."
+    "description": "Especificación no oficial del inicio de sesión, las consultas de turnos, pagos, avisos y noticias del panel de alumnos de Ignite Barbell, más dos operaciones que cambian turnos. Verificación: 6 de diciembre de 2026. Los esquemas describen lo observado en el frontend y en pruebas de solo lectura. Los POST de reserva y cancelación no se ejecutaron. No incluye pagos, cambios de perfil ni funciones de administración. Se agregó la página de asistencia el 7 de diciembre de 2026; el flujo de registro no se probó."
   },
   "servers": [
     {
@@ -473,6 +473,21 @@
             "description": "Código y estructura no verificados. Si la respuesta de error es JSON, el frontend intenta leer su campo error."
           }
         }
+      }
+    },
+    "/ingreso": {
+      "summary": "Página web de ingreso / asistencia",
+      "description": "Ruta de la página de asistencia según el enlace aportado por un alumno. El enlace podría iniciar o registrar un check-in. No se abrió; sin verificar requisitos de sesión, vigencia del código, respuesta, método de escritura, ni si hay un paso de confirmación. Se documenta como navegación web, no como operación invocable.",
+      "x-observed-navigation": {
+        "urlTemplate": "/ingreso?c={codigo}",
+        "queryParameter": {
+          "name": "c",
+          "type": "string",
+          "description": "Código opaco suministrado por el gimnasio. No incluir códigos reales en ejemplos, historial compartido, logs ni configuraciones."
+        },
+        "evidence": "Enlace aportado por el usuario (2026-12-07); no ejecutado.",
+        "mayChangeAttendance": true,
+        "includeInGeneratedTools": false
       }
     }
   },
