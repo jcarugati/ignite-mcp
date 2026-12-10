@@ -33,7 +33,7 @@ One stdio MCP server exposing seven read-only tools and three state-changing too
   - After every booking `POST` (success or ambiguous), the server calls `GET /api/mis-turnos` and returns `{ confirmed, response, bookings }` (plus `ambiguous: true` and `error` if the write outcome was ambiguous).
   - `check_in` validates the code server-side on `GET /ingreso?c=<code>` (no confirmation POST), parses the `.g-ingreso` HTML card into `{ status, ok, title, detail, studentName?, plan? }`, and never logs or echoes the check-in code or query string.
   - If an error response is JSON with an `error` field, that message is surfaced directly.
-- Note: neither booking `POST` route nor a real check-in code has been executed against the live Gimnasys server; booking payloads/responses are inferred from the frontend and verified against the local fake server, and `/ingreso` HTML states were verified read-only without submitting a real code.
+- Note: neither booking `POST` route nor a real check-in code has been executed against the live Gimnasys server; booking payloads/responses are inferred from the frontend and verified against the local fake server, and `/ingreso` HTML states were verified via a read-only probe without a code (`docs/openapi.json` v0.4.0 predates that read-only probe and keeps `/ingreso` documented as unvisited navigation).
 
 ## Out of scope
 

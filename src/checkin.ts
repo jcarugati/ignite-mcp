@@ -12,7 +12,7 @@ export interface CheckInResult {
 }
 
 const extractClassList = (attrs: string): ReadonlySet<string> => {
-  const match = /\sclass=(?:"([^"]*)"|'([^']*)')/i.exec(attrs)
+  const match = /\sclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)
   const raw = match?.[1] ?? match?.[2] ?? ""
   return new Set(
     raw
@@ -71,7 +71,8 @@ const parseCheckInStatus = (classList: ReadonlySet<string>): CheckInStatus => {
 // shortcut: parses server-rendered .g-ingreso HTML card from GET /ingreso;
 // upgrade to JSON if Gimnasys adds a check-in JSON endpoint.
 export const parseCheckInHtml = (html: string): CheckInResult | null => {
-  const card = extractFirstElementByClass(html, "g-ingreso")
+  const cleaned = html.replace(/<!--[\s\S]*?-->/g, "")
+  const card = extractFirstElementByClass(cleaned, "g-ingreso")
   if (card === null) return null
 
   const status = parseCheckInStatus(card.classList)

@@ -1102,6 +1102,22 @@ describe("check_in HTML parser and client", () => {
 
     assert.equal(parseCheckInHtml("<html><body><div class='g-ingreso-wrapper'><p>Sin tarjeta</p></div></body></html>"), null)
     assert.equal(parseCheckInHtml("<html><body><h1>Error</h1></body></html>"), null)
+
+    // Commented-out cards must be ignored; whitespace around `=` in class attribute must parse.
+    assert.equal(
+      parseCheckInHtml(`<!-- <div class="g-ingreso ok"><div class="g-ingreso-titulo">Fake</div></div> --><p>Nope</p>`),
+      null
+    )
+    const spaced = parseCheckInHtml(
+      `<!-- <div class="g-ingreso rechazado"><div class="g-ingreso-titulo">Old</div></div> -->
+       <div class = "g-ingreso ok"><div class = "g-ingreso-titulo">OK</div><div class = "g-ingreso-detalle">Listo</div></div>`
+    )
+    assert.deepEqual(spaced, {
+      status: "ok",
+      ok: true,
+      title: "OK",
+      detail: "Listo"
+    })
   })
 
   it("supports explicit code param, IGNITE_CHECKIN_CODE fallback, validation, and missing-both errors", async () => {
@@ -1235,9 +1251,16 @@ describe("check_in HTML parser and client", () => {
     }
   })
 
-  it("never leaks check-in code or query string in errors and does not retry non-auth failures", async () => {
+  it("never leaks check-in code or query string in errors/responses and does not retry valid cards or non-auth failures", async () => {
     const secretCode = "SECRET-FAKE-QR-98765"
-    let mode: "500" | "timeout" | "non-html" | "missing-card" | "expired-loop" = "500"
+    let mode:
+      | "500"
+      | "timeout"
+      | "non-html"
+      | "missing-card"
+      | "expired-loop"
+      | "card-with-login-form"
+      | "echo-card" = "500"
     let ingresoAttempts = 0
 
     const fake = await startFakeIgniteServer({
@@ -1258,13 +1281,27 @@ describe("check_in HTML parser and client", () => {
           return true
         }
         if (mode === "non-html") {
-          res.writeHead(200, { "content-type": "application/json" })
+          res.writeHead(200, { "content-type": `application/json; url=/ignite/ingreso?c=${secretCode}` })
           res.end(JSON.stringify({ code: secretCode }))
           return true
         }
         if (mode === "missing-card") {
           res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
           res.end(`<html><body><p>Unexpected page ${secretCode}</p></body></html>`)
+          return true
+        }
+        if (mode === "card-with-login-form") {
+          res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          res.end(
+            `<div class="g-ingreso ok"><div class="g-ingreso-titulo">OK</div><div class="g-ingreso-detalle">Registrado</div></div><form action="/ignite/login" method="post"></form>`
+          )
+          return true
+        }
+        if (mode === "echo-card") {
+          res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          res.end(
+            `<div class="g-ingreso rechazado"><div class="g-ingreso-titulo">QR inválido</div><div class="g-ingreso-detalle">No válido: /ignite/ingreso?c=${secretCode} (${secretCode})</div></div>`
+          )
           return true
         }
         res.writeHead(302, { location: `/ignite/login?next=/ignite/ingreso?c=${secretCode}` })
@@ -1290,6 +1327,19 @@ describe("check_in HTML parser and client", () => {
         assert.equal(ingresoAttempts, 1, `must not retry /ingreso on ${nextMode}`)
         assert.doesNotMatch(err.message, /SECRET-FAKE-QR-98765|\?c=/)
       }
+
+      mode = "card-with-login-form"
+      ingresoAttempts = 0
+      const cardWithForm = await runtime.runPromise(IgniteClient.use((c) => c.checkIn(secretCode)))
+      assert.equal(cardWithForm.status, "ok")
+      assert.equal(cardWithForm.ok, true)
+      assert.equal(ingresoAttempts, 1, "must not retry when a valid .g-ingreso card is present")
+
+      mode = "echo-card"
+      ingresoAttempts = 0
+      const echoCard = await runtime.runPromise(IgniteClient.use((c) => c.checkIn(secretCode)))
+      assert.equal(echoCard.status, "rechazado")
+      assert.doesNotMatch(JSON.stringify(echoCard), /SECRET-FAKE-QR-98765|\?c=/)
 
       mode = "expired-loop"
       ingresoAttempts = 0

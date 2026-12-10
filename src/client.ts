@@ -90,6 +90,27 @@ const isJsonContentType = (contentType: string | undefined): boolean =>
 const isHtmlContentType = (contentType: string | undefined): boolean =>
   contentType !== undefined && /^text\/html(?:\s*;|$)/i.test(contentType.trim())
 
+const redactCheckInCode = (text: string, code: string): string => {
+  const encoded = encodeURIComponent(code)
+  const formEncoded = new URLSearchParams({ c: code }).toString().slice(2)
+  let out = text
+  for (const needle of new Set([`?c=${encoded}`, `?c=${formEncoded}`, `c=${encoded}`, `c=${formEncoded}`, encoded, formEncoded, code])) {
+    if (needle.length > 0) {
+      out = out.replaceAll(needle, "[REDACTED]")
+    }
+  }
+  return out
+}
+
+const redactCheckInResult = (result: CheckInResult, code: string): CheckInResult => ({
+  status: result.status,
+  ok: result.ok,
+  title: redactCheckInCode(result.title, code),
+  detail: redactCheckInCode(result.detail, code),
+  ...(result.studentName !== undefined ? { studentName: redactCheckInCode(result.studentName, code) } : {}),
+  ...(result.plan !== undefined ? { plan: redactCheckInCode(result.plan, code) } : {})
+})
+
 const normalizeBaseUrl = (
   raw: string
 ): Effect.Effect<
@@ -479,7 +500,8 @@ export class IgniteClient extends Context.Service<IgniteClient, {
         const sendHtmlOnce = (
           state: SessionState,
           path: string,
-          urlParams?: Record<string, string>
+          urlParams?: Record<string, string | Redacted.Redacted<string>>,
+          isExpectedHtml?: (html: string) => boolean
         ): Effect.Effect<
           | { readonly _tag: "ok"; readonly html: string }
           | { readonly _tag: "expired"; readonly reason: "redirect" | "login-page" },
@@ -537,7 +559,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
               )
             )
 
-            if (isLoginFormHtml(html)) {
+            if (isExpectedHtml?.(html) !== true && isLoginFormHtml(html)) {
               return { _tag: "expired", reason: "login-page" } as const
             }
 
@@ -546,14 +568,15 @@ export class IgniteClient extends Context.Service<IgniteClient, {
 
         const getHtml = Effect.fn("IgniteClient.getHtml")(function*(
           path: string,
-          urlParams?: Record<string, string>
+          urlParams?: Record<string, string | Redacted.Redacted<string>>,
+          isExpectedHtml?: (html: string) => boolean
         ): Effect.fn.Return<string, IgniteAuthError | IgniteApiError> {
           let state = yield* Ref.get(sessionRef)
           if (state.mode === "login" && !state.authenticated) {
             state = yield* performLogin(state.generation)
           }
 
-          const first = yield* sendHtmlOnce(state, path, urlParams)
+          const first = yield* sendHtmlOnce(state, path, urlParams, isExpectedHtml)
           if (first._tag === "ok") {
             return first.html
           }
@@ -565,7 +588,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
           }
 
           const refreshedState = yield* performLogin(state.generation)
-          const second = yield* sendHtmlOnce(refreshedState, path, urlParams)
+          const second = yield* sendHtmlOnce(refreshedState, path, urlParams, isExpectedHtml)
           if (second._tag === "ok") {
             return second.html
           }
@@ -818,30 +841,41 @@ export class IgniteClient extends Context.Service<IgniteClient, {
         })
 
         const checkIn = Effect.fn("IgniteClient.checkIn")(function*(code?: string) {
-          let resolvedCode: string
+          let resolvedCode: Redacted.Redacted<string>
           if (code !== undefined) {
             const validCode = yield* decodeNonEmptyCode(code).pipe(
               Effect.mapError(() =>
                 new IgniteValidationError({ message: "code must be a non-empty string." })
               )
             )
-            resolvedCode = validCode.trim()
+            resolvedCode = Redacted.make(validCode.trim())
           } else if (defaultCheckInCode !== undefined) {
-            resolvedCode = Redacted.value(defaultCheckInCode)
+            resolvedCode = defaultCheckInCode
           } else {
             return yield* new IgniteConfigError({
               message: "Missing check-in code: provide code or set IGNITE_CHECKIN_CODE."
             })
           }
 
-          const html = yield* getHtml("/ingreso", { c: resolvedCode })
+          const rawCode = Redacted.value(resolvedCode)
+          const html = yield* getHtml(
+            "/ingreso",
+            { c: resolvedCode },
+            (body) => parseCheckInHtml(body) !== null
+          ).pipe(
+            Effect.mapError((err) =>
+              err._tag === "IgniteAuthError"
+                ? new IgniteAuthError({ message: redactCheckInCode(err.message, rawCode) })
+                : new IgniteApiError({ message: redactCheckInCode(err.message, rawCode) })
+            )
+          )
           const parsed = parseCheckInHtml(html)
           if (parsed === null) {
             return yield* new IgniteApiError({
               message: "Unexpected HTML response from /ingreso: missing .g-ingreso card."
             })
           }
-          return parsed
+          return redactCheckInResult(parsed, rawCode)
         })
 
         return IgniteClient.of({
