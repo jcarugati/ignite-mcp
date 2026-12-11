@@ -105,8 +105,8 @@ const operatorSteps = [
   "Use a stable HTTPS Vercel origin on Node 24+. Run docs/links.sql in a dedicated private Neon PostgreSQL database. Use the primary endpoint and a role with schema usage and table read/write access.",
   "Set LINK_ORIGIN to the exact origin without a trailing slash. Secure LINK_DATABASE_URL (Neon connection string) and LINK_KEY (32 random bytes in hex). Separate environments, rate-limit login routes and disable sensitive request and response logging.",
   'ChatGPT uses https://chatgpt.com/oauth/client.json with https://chatgpt.com/connector_platform_oauth_redirect. Optionally register another trusted public client via LINK_CLIENTS, e.g. [{"client_id":"my-client","redirect_uri":"https://client.example/callback"}]. Exact canonical HTTPS callbacks only, without query or fragment.',
-  "Verify the 401 challenge and discovery. Send the member URL as resource in both OAuth requests, with state on authorization, scope ignite, S256 PKCE and the same redirect URI. Forms expire in five minutes, codes in 60 seconds. Tokens last one hour without refresh. Clients can POST to /api/revoke.",
-  "Use the same gym login for relinking and disconnection. Aliases may be separate. Expired records are rejected immediately and swept on the next form. Gimnasys receives the code in its upstream HTTPS check-in query."
+  "Verify the 401 challenge and discovery. Send the member URL as resource in both OAuth requests, with state on authorization, scope ignite, S256 PKCE and an exact callback. The token request may omit the callback but cannot change it. Forms expire in five minutes, codes in 60 seconds. Tokens last one hour without refresh. Clients can POST to /api/revoke.",
+  "Use the exact same gym login, including case, for relinking and disconnection. Aliases may be separate. Expired records are rejected immediately and swept on the next form. Gimnasys receives the code in its upstream HTTPS check-in query."
 ]
 const memberTools = TOOLS.map(tool => {
   if (!tool.mutates) return tool
@@ -480,7 +480,7 @@ npm run build</code></pre>
     <div class="warn"><strong>Write safety.</strong> ${escapeHtml(LOCAL_CLI.writes)}</div>
     <pre><code>${escapeHtml(CLI_HELP)}</code></pre>
 
-    <h2 id="env-vars">Private and local environment Variables</h2>
+    <h2 id="env-vars">Private and local environment variables</h2>
     <div class="table-wrap">
       <table>
         <thead>

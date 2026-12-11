@@ -63,11 +63,11 @@ const fake = createServer(async (req, res) => {
   if (req.method === "POST") {
     posts++
     sessions.delete(req.headers.cookie!)
-    res.writeHead(502)
+    res.writeHead(name === "cleanup" ? 200 : 502)
     return res.end()
   }
   res.writeHead(200, { "content-type": "application/json" })
-  res.end(JSON.stringify([{ id: 42, name: name === "echo" ? req.headers.cookie : name }]))
+  res.end(JSON.stringify([{ id: 42, date: "2026-12-11", name: name === "echo" ? req.headers.cookie : name }]))
 })
 before(async () => {
   await db.exec(await readFile(new URL("../docs/links.sql", import.meta.url), "utf8"))
@@ -104,7 +104,7 @@ const start = async (url = "/api/authorize?" + new URLSearchParams(params)) => {
   assert.equal(res.status, 200)
   assert.equal(res.headers.get("cache-control"), "no-store")
   const cookie = res.headers.get("set-cookie")!
-  assert.match(cookie, /^__Host-ignite=.*HttpOnly; Secure; SameSite=Strict/)
+  assert.match(cookie, /^__Host-ignite-[\w-]+=.*HttpOnly; Secure; SameSite=Strict/)
   const html = await res.text()
   assert.match(html, /autocomplete="current-password"/)
   const csrf = html.match(/name="csrf" value="([^"]+)"/)![1]!
@@ -302,4 +302,82 @@ it("uses the production fetch signature even when a platform passes a second arg
   assert.equal(res.status, 401)
   delete process.env["LINK_KEY"]
   assert.equal((await endpoint.fetch(request)).status, 503)
+})
+
+it("does not let a distinct case-sensitive login revoke another member", async () => {
+  const original = await login("CaseSensitive")
+  const other = await login("casesensitive")
+  assert.equal((await sign("casesensitive", "", "/api/disconnect")).status, 200)
+  assert.equal((await instance()(mcp(other))).status, 401)
+  assert.equal((await instance()(mcp(original))).status, 200)
+})
+
+it("rejects expired consent, bad configuration and tampered ciphertext without calling the gym", async () => {
+  assert.throws(() => instance([{ ...extra, redirect_uri: "https://client.example/*" }]))
+  assert.throws(() => instance([{ ...extra, redirect_uri: "http://client.example/callback" }]))
+  assert.throws(() => instance([{ ...extra, client_id: chat.client_id }]))
+  const form = await start()
+  await db.exec("UPDATE ignite_forms SET expires_at = now()")
+  const expired = await post("/api/authorize", {
+    csrf: form.csrf, decision: "approve", username: "expiredForm", password: "fake-expiredForm"
+  }, form.headers)
+  assert.equal(expired.status, 400)
+  const token = await login("tamper")
+  await db.exec("UPDATE ignite_links SET session_box = 'invalid'")
+  const res = await instance()(mcp(token, "list_my_bookings"))
+  assert.equal(res.status, 503)
+  assert.deepEqual(await res.json(), { error: "temporarily_unavailable" })
+})
+
+it("retains the authorized callback for OAuth 2.1 exchanges that omit redirect_uri", async () => {
+  const { redirect_uri, ...request } = await grant("callback", "", extra)
+  const another = { ...extra, redirect_uri: redirect_uri + "2" }
+  const handle = instance([another, extra])
+  const exchange = (data: Record<string, string>) => handle(new Request(issuer + "/api/token", {
+    method: "POST", body: new URLSearchParams(data)
+  }))
+  assert.equal((await exchange({ ...request, ...another })).status, 400)
+  assert.equal((await exchange({ ...request, redirect_uri: "" })).status, 400)
+  assert.equal((await exchange(request)).status, 200)
+  assert.equal((await exchange(request)).status, 400)
+})
+
+it("accepts overlapping tabs in a shared browser without accepting the other form's cookie", async () => {
+  const first = await start()
+  const second = await start("/api/disconnect")
+  const deny = { decision: "deny", csrf: first.csrf }
+  assert.equal((await post("/api/authorize", deny, second.headers)).status, 400)
+  const headers = { origin: issuer, cookie: first.headers.cookie + "; " + second.headers.cookie }
+  assert.equal((await post("/api/authorize", deny, headers)).status, 303)
+  assert.equal((await post("/api/authorize", { ...deny, csrf: second.csrf }, headers)).status, 200)
+})
+
+it("preserves dates and numeric booking IDs that overlap a private entrance code", async () => {
+  for (const code of ["2026", "42"]) {
+    const token = await login("calendar", code)
+    const result = await call(token, "list_my_bookings")
+    assert.deepEqual(JSON.parse(result.content[0].text), [{ id: 42, date: "2026-12-11", name: "calendar" }])
+  }
+})
+
+it("preserves an ambiguous booking if upstream expiry and revocation failure follow a successful POST", async () => {
+  const token = await login("cleanup")
+  const before = posts
+  let attempted = false
+  const handle = hosted({ issuer, key, gym, query: async (q, params) => {
+    if (q.startsWith("DELETE FROM ignite_links WHERE digest")) {
+      attempted = true
+      throw new Error("offline")
+    }
+    return (await db.query<Record<string, unknown>>(q, params)).rows
+  } })
+  const res = await handle(mcp(token, "book_slot", { idTurnoDisponibilidad: 1, confirm: true }))
+  assert.ok(attempted)
+  assert.equal(posts, before + 1)
+  assert.equal(res.status, 200)
+  const result = JSON.parse((await res.json()).result.content[0].text)
+  assert.equal(result.ambiguous, true)
+  assert.equal(result.confirmed, false)
+  assert.match(result.error, /inspect bookings/)
+  assert.equal((await instance()(mcp(token, "list_my_bookings"))).status, 401)
 })

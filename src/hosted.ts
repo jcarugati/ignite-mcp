@@ -9,7 +9,7 @@ import { loginPage, page } from "./link-page.ts"
 
 const chat = "https://chatgpt.com/oauth/client.json"
 const callback = "https://chatgpt.com/connector_platform_oauth_redirect"
-const cookieName = "__Host-ignite"
+const cookieName = (csrf: string) => `__Host-ignite-${csrf}`
 const redirects = z.array(z.object({
   client_id: z.string().min(1).max(256).regex(/^[!-~]+$/).refine(id => id !== chat),
   redirect_uri: z.url({ protocol: /^https$/ }).refine(uri => {
@@ -77,14 +77,16 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
     const { csrf, cookie } = await store.start(auth)
     const label = auth?.client_id === chat ? "ChatGPT" : auth?.client_id
     const res = loginPage(csrf, label, auth ? new URL(auth.redirect_uri).origin : "")
-    res.headers.set("set-cookie", `${cookieName}=${cookie}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=300`)
+    res.headers.set("set-cookie", `${cookieName(csrf)}=${cookie}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=300`)
     return res
   }
 
   async function submit(req: Request, p: URLSearchParams) {
-    const cookie = req.headers.get("cookie")?.split(/;\s*/).find(c => c.startsWith(cookieName + "="))?.slice(cookieName.length + 1)
     const csrf = p.get("csrf")
-    if (req.headers.get("origin") !== issuer || !cookie || !csrf || !randomId.test(csrf)) return failure()
+    if (req.headers.get("origin") !== issuer || !csrf || !randomId.test(csrf)) return failure()
+    const prefix = cookieName(csrf) + "="
+    const cookie = req.headers.get("cookie")?.split(/;\s*/).find(c => c.startsWith(prefix))?.slice(prefix.length)
+    if (!cookie) return failure()
     const auth = await store.consume(csrf, cookie)
     if (auth === undefined || (auth && !allowed(auth))) return failure()
     if (p.get("decision") === "deny") return auth ? redirect(auth, { error: "access_denied" }) : page("Cancelled", "")
@@ -93,17 +95,16 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
     const entrance = p.get("entrance")?.trim() ?? ""
     if (entrance.length > 512 || /[\r\n]|:\/\//.test(entrance)) return failure()
     if (p.get("decision") !== "approve" || !username || username.length > 254 || !password || password.length > 1024) return failure()
-    const login = username.toLowerCase()
-    if (!await store.allowAttempt("login", login, 8)) return failure("slow_down", 429)
+    if (!await store.allowAttempt("login", username.toLowerCase(), 8)) return failure("slow_down", 429)
     const result = await Effect.runPromiseExit(IgniteClient.use(c => c.loginSession).pipe(
       Effect.provide(IgniteClient.makeLayer({ baseUrl: gym, username: Redacted.make(username), password: Redacted.make(password) }))
     ))
     if (Exit.isFailure(result)) return page("Sign-in failed", "<p>Check your Gimnasys login and start again from your client or the disconnect page.</p>", 400)
     if (!auth) {
-      await store.disconnect(login)
+      await store.disconnect(username)
       return page("Account disconnected", "<p>Remove the connection in your client too. You can close this window.</p>")
     }
-    const code = await store.issue(login, auth, { cookie: Redacted.value(result.value), entrance })
+    const code = await store.issue(username, auth, { cookie: Redacted.value(result.value), entrance })
     return redirect(auth, { code })
   }
 
@@ -112,11 +113,16 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
     const code = p.get("code")
     const verifier = p.get("code_verifier")
     if (p.get("grant_type") !== "authorization_code") return failure("unsupported_grant_type")
-    if (!allowed(client) || !code || !randomId.test(code) || !verifier || !/^[a-zA-Z0-9._~-]{43,128}$/.test(verifier) ||
+    if (!code || !randomId.test(code) || !verifier || !/^[a-zA-Z0-9._~-]{43,128}$/.test(verifier) ||
         p.get("resource") !== resource || (p.get("scope") ?? scope) !== scope) return failure("invalid_grant")
-    const access_token = await store.exchange(client, code, verifier)
-    if (!access_token) return failure("invalid_grant")
-    return Response.json({ access_token, token_type: "Bearer", expires_in: lifetime, scope, resource })
+    // OAuth 2.1 omits redirect_uri here. Only the callback bound into the grant can match.
+    for (const registeredClient of registered) {
+      if (registeredClient.client_id !== client.client_id ||
+          (p.has("redirect_uri") && registeredClient.redirect_uri !== client.redirect_uri)) continue
+      const access_token = await store.exchange(registeredClient, code, verifier)
+      if (access_token) return Response.json({ access_token, token_type: "Bearer", expires_in: lifetime, scope, resource })
+    }
+    return failure("invalid_grant")
   }
 
   async function linked(req: Request) {
@@ -131,9 +137,12 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
     let expired = false
     let attempted = false
     const raw = session.cookie.slice(session.cookie.indexOf("=") + 1)
-    const secrets = [raw, decodeURIComponent(raw), bearer, "gs_ignite", session.entrance,
-      encodeURIComponent(session.entrance), new URLSearchParams({ c: session.entrance }).toString().slice(2)]
-      .filter(Boolean).map(s => JSON.stringify(s).slice(1, -1))
+    const secrets = [raw, decodeURIComponent(raw), encodeURIComponent(raw), bearer, "gs_ignite"]
+    const codes = [session.entrance, encodeURIComponent(session.entrance),
+      new URLSearchParams({ c: session.entrance }).toString().slice(2)].filter(Boolean)
+    const sensitive = (text: string) => secrets.some(secret => text.includes(secret))
+    const containsCode = (text: string) => codes.some(code => text === code ||
+      (text.includes(code) && !/^(?:\d{4}-\d{2}-\d{2}(?:[T ][\d:.+Z-]+)?|\d{2}:\d{2}(?::\d{2})?)$/.test(text)))
     const runtime = ManagedRuntime.make(IgniteClient.makeLayer({
       baseUrl: gym, sessionCookie: Redacted.make(session.cookie), checkInCode: Redacted.make(session.entrance),
       linked: { onExpiry: () => { expired = true }, onWrite: () => { attempted = true } }
@@ -141,10 +150,22 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
     try {
       const response = await serveMcp(req, effect => runtime.runPromiseExit(effect.pipe(
         Effect.flatMap(value => {
-          const json = JSON.stringify(value)
-          return secrets.some(s => json.includes(s))
-            ? Effect.fail(new IgniteApiError({ message: "Sensitive upstream response." }))
-            : Effect.succeed(value)
+          // Preserve typed IDs and write status even if the gym reflects a secret.
+          let reflectedSession = false
+          let redacted = false
+          const safe = JSON.stringify(value, function(key, field: unknown) {
+            if (sensitive(key)) {
+              reflectedSession = true
+              return undefined
+            }
+            if (typeof field !== "string") return field
+            if (sensitive(field)) reflectedSession = true
+            else if (!containsCode(field)) return field
+            redacted = true
+            return "[REDACTED]"
+          })
+          if (reflectedSession && !attempted) return Effect.fail(new IgniteApiError({ message: "Sensitive upstream response." }))
+          return Effect.succeed(redacted || reflectedSession ? JSON.parse(safe) as typeof value : value)
         }),
         Effect.mapError(() => new IgniteApiError({
           message: (expired ? "Relink your account. " : "Request failed. ") +
@@ -152,9 +173,12 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
         }))
       )), session.entrance ? "memberWithCheckIn" : "member")
       if (expired) {
-        await store.revoke(bearer)
-        // A 401 can trigger an automatic retry. Keep the ambiguous result after a POST.
-        if (!attempted) return unauthorized(true)
+        // Never turn an attempted write into a retryable HTTP failure, even if cleanup fails.
+        if (attempted) await store.revoke(bearer).catch(() => {})
+        else {
+          await store.revoke(bearer)
+          return unauthorized(true)
+        }
       }
       return response
     } finally {
@@ -195,7 +219,14 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
     if (body.length > 16384) return failure()
     const form = new URLSearchParams(body)
     if (!unique(form) || form.has("client_secret") || form.has("client_assertion")) return failure()
-    if (path === "/api/authorize") return submit(req, form)
+    if (path === "/api/authorize") {
+      const res = await submit(req, form)
+      const csrf = form.get("csrf")
+      if (csrf && randomId.test(csrf) && req.headers.get("origin") === issuer) {
+        res.headers.set("set-cookie", `${cookieName(csrf)}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`)
+      }
+      return res
+    }
     if (path === "/api/token") return token(form)
     if (path === "/api/revoke") {
       const id = form.get("client_id")
