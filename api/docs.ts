@@ -118,7 +118,7 @@ const ENV_VARS: ReadonlyArray<DocEnvVar> = [
   },
   {
     name: "IGNITE_CHECKIN_CODE",
-    required: "CLI check_in only",
+    required: "Required for CLI check_in, optional for MCP",
     sensitive: true,
     purpose:
       "Default gym entrance QR check-in code (the c query parameter from /ignite/ingreso?c=<code_placeholder>) used by check_in when code is omitted."

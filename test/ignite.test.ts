@@ -1518,6 +1518,7 @@ describe("local CLI (dist/cli.js)", () => {
     const code = crypto.randomUUID()
     const password = crypto.randomUUID()
     const fake = await startFakeIgniteServer({
+      validUsername: "1",
       validPassword: password,
       onApiRequest(req, res) {
         if (req.path !== "/ignite/ingreso" || req.query["c"] !== code) return false
@@ -1530,7 +1531,7 @@ describe("local CLI (dist/cli.js)", () => {
     const run = async (...args: string[]) => {
       const result = await cli(args, {
         IGNITE_BASE_URL: fake.baseUrl,
-        IGNITE_USERNAME: "student@example.com",
+        IGNITE_USERNAME: "1",
         IGNITE_PASSWORD: password,
         IGNITE_CHECKIN_CODE: code
       })
@@ -1583,12 +1584,19 @@ describe("local CLI (dist/cli.js)", () => {
 
   it("keeps reflected cookie data out of failures and ambiguous write results", async (t) => {
     const session = crypto.randomUUID()
+    const password = crypto.randomUUID()
     const fake = await startFakeIgniteServer({
+      validPassword: password,
       validSessions: new Set([session]),
       onApiRequest(req, res) {
         if (req.method !== "POST") return false
         res.writeHead(req.path === "/ignite/api/reservar" ? 400 : 500, { "content-type": "application/json" })
-        res.end(JSON.stringify({ error: req.cookie }))
+        res.end(JSON.stringify({
+          error: req.cookie,
+          cookies: parseCookieHeader(req.cookie),
+          [req.cookie ?? "missing"]: "reflected key",
+          [req.cookie?.includes(session) ? session : password]: "reflected credential"
+        }))
         return true
       }
     })
@@ -1603,7 +1611,16 @@ describe("local CLI (dist/cli.js)", () => {
     assert.equal(uncertain.stderr, "")
     assert.ok(!uncertain.stdout.includes(session))
     assert.equal(JSON.parse(uncertain.stdout).ambiguous, true)
-    assert.equal(fake.state.requests.filter((r) => r.method === "POST").length, 2)
+    const login = await cli(["cancel_booking", "--booking-id", "101", "--confirm"], {
+      IGNITE_BASE_URL: fake.baseUrl,
+      IGNITE_USERNAME: "student@example.com",
+      IGNITE_PASSWORD: password
+    })
+    assert.equal(login.code, 0)
+    assert.equal(login.stderr, "")
+    assert.ok(!login.stdout.includes("sess-1") && !login.stdout.includes(password))
+    assert.equal(JSON.parse(login.stdout).ambiguous, true)
+    assert.equal(fake.state.requests.filter((r) => r.method === "POST" && r.path !== "/ignite/login").length, 3)
   })
 })
 

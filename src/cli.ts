@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { Cause, Effect, Exit } from "effect"
-import { IgniteClient, type IgniteClientError } from "./client.ts"
+import { Cause, Effect, Exit, RegExp as Regex } from "effect"
+import { IgniteClient, type IgniteClientError, SESSION_COOKIE_NAME } from "./client.ts"
 import { CLI_HELP } from "./cli-help.ts"
 
 const commandEffect = (
@@ -39,14 +39,17 @@ const resultJson = (result: unknown): string => {
   const secrets = [
     env["IGNITE_USERNAME"], env["IGNITE_PASSWORD"], env["IGNITE_CHECKIN_CODE"]?.trim(),
     cookie, cookie?.match(/(?:^|;\s*)gs_ignite=([^;]+)/)?.[1]
-  ]
-  return JSON.stringify(result, (_, value: unknown) => {
-    if (typeof value !== "string") return value
-    let text = value
-    for (const secret of secrets) {
-      if (secret) text = text.replaceAll(secret, "[REDACTED]")
-    }
-    return text.replace(/gs_ignite=[^;\s]+/g, "[REDACTED]")
+  ].flatMap((value) => value ? [value, encodeURIComponent(value)] : [])
+  // Match whole tokens so a short login cannot rewrite dates or times.
+  const tokens = [...new Set(secrets)].sort((a, b) => b.length - a.length).map(Regex.escape).join("|")
+  const pattern = new RegExp(
+    String.raw`(?<![\p{L}\p{N}-])(?:${tokens})(?![\p{L}\p{N}-])|gs_ignite(?:=|%3[Dd])[^;\s]+`,
+    "gu"
+  )
+  const redact = (text: string) => text.replace(pattern, "[REDACTED]")
+  return JSON.stringify(result, function(key, value: unknown) {
+    if (!Array.isArray(this) && (key === SESSION_COOKIE_NAME || redact(key) !== key)) return undefined
+    return typeof value === "string" ? redact(value) : value
   })
 }
 

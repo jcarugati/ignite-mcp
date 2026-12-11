@@ -94,7 +94,7 @@ A completed command prints one JSON value to stdout and exits 0. Check `confirme
 | `IGNITE_USERNAME` | Yes (login mode) | Ignite Barbell account username. |
 | `IGNITE_PASSWORD` | Yes (login mode) | Ignite Barbell account password. |
 | `IGNITE_SESSION_COOKIE` | Alternative to user/pass | Full `Cookie` header value (`gs_ignite=<value>`) used directly without calling `/login`. |
-| `IGNITE_CHECKIN_CODE` | CLI `check_in` only | Optional default for MCP when `code` is omitted. Treat as sensitive (never commit real values). |
+| `IGNITE_CHECKIN_CODE` | Required for CLI `check_in`, optional for MCP | Gym entrance QR check-in code. MCP uses it when `code` is omitted. Treat as sensitive (never commit real values). |
 | `IGNITE_BASE_URL` | No | Overrides `https://gimnasys.com/ignite` (mainly for local testing). |
 
 ### Generic MCP client configuration (stdio)
