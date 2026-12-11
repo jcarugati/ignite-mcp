@@ -1,3 +1,4 @@
+import { CLI_HELP } from "../src/cli-help.ts"
 import openapi from "../docs/openapi.json" with { type: "json" }
 
 const REPO_URL = "https://github.com/jcarugati/ignite-mcp"
@@ -117,7 +118,7 @@ const ENV_VARS: ReadonlyArray<DocEnvVar> = [
   },
   {
     name: "IGNITE_CHECKIN_CODE",
-    required: "Optional",
+    required: "CLI check_in only",
     sensitive: true,
     purpose:
       "Default gym entrance QR check-in code (the c query parameter from /ignite/ingreso?c=<code_placeholder>) used by check_in when code is omitted."
@@ -129,6 +130,21 @@ const ENV_VARS: ReadonlyArray<DocEnvVar> = [
     purpose: "Overrides https://gimnasys.com/ignite (mainly for local testing)."
   }
 ]
+
+const LOCAL_CLI = {
+  runtime: "Node.js 24+",
+  commands: [`git clone ${REPO_URL}.git`, "cd ignite-mcp", "npm ci", "npm run build", "node dist/cli.js --help"],
+  usage: "Run node dist/cli.js in the built checkout, or run npm link once to use ignite. Help needs no credentials.",
+  auth: "Inject IGNITE_USERNAME and IGNITE_PASSWORD or the full IGNITE_SESSION_COOKIE header through the environment. No MCP server or Bearer token is needed. Keep secrets out of command arguments and logs.",
+  examples: [
+    "node dist/cli.js list_my_bookings",
+    "node dist/cli.js get_availability 2026-12-21 2026-12-27",
+    "node dist/cli.js list_schedule 2026-12-22"
+  ],
+  help: CLI_HELP,
+  writes: "Use the exact argument order shown. --confirm is noninteractive. Only supply it when the user explicitly authorizes that exact booking, cancellation or check-in. Pass the entrance code only through IGNITE_CHECKIN_CODE.",
+  output: "A completed command prints one JSON value to stdout and exits 0. Exit 0 alone does not confirm a write. Verify uncertain outcomes before trying again. Errors go to stderr with exit 1 and empty stdout."
+} as const
 
 const HTTP_CLIENT_CONFIG = {
   mcpServers: {
@@ -208,6 +224,7 @@ const buildDocsJson = (origin: string) => ({
   },
   envVars: ENV_VARS,
   setup: {
+    localCli: LOCAL_CLI,
     vercelRemoteHttp: {
       runtime: "Node.js 24+",
       repository: REPO_URL,
@@ -329,6 +346,7 @@ const buildDocsHtml = (origin: string): string => {
     <div class="links">
       <a href="#setup-vercel">Deploy on Vercel</a>
       <a href="#setup-stdio">Run locally (stdio)</a>
+      <a href="#setup-cli">Local CLI</a>
       <a href="#env-vars">Environment variables</a>
       <a href="#tools">Tools (${TOOLS.length})</a>
       <a href="#security">Security</a>
@@ -344,7 +362,7 @@ const buildDocsHtml = (origin: string): string => {
     </div>
 
     <h2>End-to-End Setup</h2>
-    <p>Choose either remote hosting on Vercel (for MCP clients that support Streamable HTTP with static Bearer headers) or local execution over stdio.</p>
+    <p>Use Vercel for remote MCP, stdio for local MCP, or the local CLI for agents without MCP support.</p>
 
     <h3 id="setup-vercel">Path 1 — Deploy your own copy on Vercel (Remote Streamable HTTP)</h3>
     <ol>
@@ -407,6 +425,19 @@ npm run build</code></pre>
         <p class="subtitle" style="margin:0">If your client inherits shell variables, omit the <code>env</code> block (or use your client's env-ref syntax) instead of leaving literal placeholders. For cookie mode, replace <code>IGNITE_USERNAME</code> and <code>IGNITE_PASSWORD</code> with <code>"IGNITE_SESSION_COOKIE": "gs_ignite=&lt;value&gt;"</code>. Only add <code>"IGNITE_CHECKIN_CODE": "&lt;code_placeholder&gt;"</code> if you have a real gym QR code.</p>
       </li>
     </ol>
+
+    <h3 id="setup-cli">Path 3 — Local CLI for agents without MCP</h3>
+    <ol>
+      <li><strong>Install and build</strong> with ${LOCAL_CLI.runtime}. ${escapeHtml(LOCAL_CLI.usage)}
+        <pre><code>${escapeHtml(LOCAL_CLI.commands.join("\n"))}</code></pre>
+      </li>
+      <li><strong>Authenticate and run a read.</strong> ${escapeHtml(LOCAL_CLI.auth)}
+        <pre><code>${escapeHtml(LOCAL_CLI.examples.join("\n"))}</code></pre>
+      </li>
+      <li><strong>Check the result.</strong> ${escapeHtml(LOCAL_CLI.output)}</li>
+    </ol>
+    <div class="warn"><strong>Write safety.</strong> ${escapeHtml(LOCAL_CLI.writes)}</div>
+    <pre><code>${escapeHtml(CLI_HELP)}</code></pre>
 
     <h2 id="env-vars">Environment Variables</h2>
     <div class="table-wrap">

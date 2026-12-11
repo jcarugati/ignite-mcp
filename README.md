@@ -1,6 +1,6 @@
 # Ignite MCP
 
-MCP server for the Ignite Barbell student panel on Gimnasys (`https://gimnasys.com/ignite`), exposing read-only queries (bookings, availability, schedules, make-up credits, payment summary, notifications, gym news) and three explicit state-changing tools (`book_slot`, `cancel_booking`, `check_in`).
+MCP server and [local CLI](#local-cli-for-agents-without-mcp) for the Ignite Barbell student panel on Gimnasys (`https://gimnasys.com/ignite`), exposing read-only queries (bookings, availability, schedules, make-up credits, payment summary, notifications, gym news) and three explicit state-changing tools (`book_slot`, `cancel_booking`, `check_in`).
 
 ## Problem
 
@@ -55,11 +55,35 @@ One stdio MCP server exposing seven read-only tools and three state-changing too
    ```bash
    git clone https://github.com/jcarugati/ignite-mcp.git
    cd ignite-mcp
-   npm install
+   npm ci
    npm run build
    npm run typecheck
    npm test
    ```
+
+## Local CLI for agents without MCP
+
+After [installing and building](#install), run `node dist/cli.js --help` without credentials. The CLI calls Ignite directly. It needs no MCP client, server, or Bearer token. For the shorter `ignite` command, optionally run `npm link` from the built checkout.
+
+Inject `IGNITE_USERNAME` and `IGNITE_PASSWORD` or the full `IGNITE_SESSION_COOKIE` header through the environment. Keep all secrets out of command arguments, logs, and git. Each invocation starts a fresh process.
+
+Use the [tool names](#tools) as commands. The five reads without inputs take no arguments. Dates use `America/Argentina/Buenos_Aires`.
+
+```bash
+node dist/cli.js list_my_bookings
+node dist/cli.js get_availability 2026-12-21 2026-12-27
+node dist/cli.js list_schedule 2026-12-22
+```
+
+**Writes change real bookings or attendance.** Require explicit user authorization for that exact action before adding `--confirm`. There is no prompt. Use the exact argument order shown.
+
+| Command after `node dist/cli.js` | Required input |
+|---|---|
+| `book_slot --slot-id ID --confirm` | Positive decimal slot ID from `list_schedule` |
+| `cancel_booking --booking-id ID --confirm` | Positive decimal booking ID from `list_my_bookings` |
+| `check_in --confirm` | Entrance code in `IGNITE_CHECKIN_CODE` only |
+
+A completed command prints one JSON value to stdout and exits 0. Check `confirmed` and `ambiguous` for bookings, or `ok` and `status` for check-in. Exit 0 alone does not confirm a write. Errors go to stderr with exit 1 and empty stdout. Verify uncertain outcomes before trying again.
 
 ## Configure
 
@@ -70,7 +94,7 @@ One stdio MCP server exposing seven read-only tools and three state-changing too
 | `IGNITE_USERNAME` | Yes (login mode) | Ignite Barbell account username. |
 | `IGNITE_PASSWORD` | Yes (login mode) | Ignite Barbell account password. |
 | `IGNITE_SESSION_COOKIE` | Alternative to user/pass | Full `Cookie` header value (`gs_ignite=<value>`) used directly without calling `/login`. |
-| `IGNITE_CHECKIN_CODE` | No | Optional default gym entrance QR check-in code used by `check_in` when `code` is omitted. Treat as sensitive (never commit real values). |
+| `IGNITE_CHECKIN_CODE` | CLI `check_in` only | Optional default for MCP when `code` is omitted. Treat as sensitive (never commit real values). |
 | `IGNITE_BASE_URL` | No | Overrides `https://gimnasys.com/ignite` (mainly for local testing). |
 
 ### Generic MCP client configuration (stdio)
@@ -161,7 +185,7 @@ If you want to run the server directly with a copied browser session instead of 
 ```bash
 npm run typecheck   # tsc --noEmit (strict, exactOptionalPropertyTypes, noUncheckedIndexedAccess)
 npm run build       # tsc -p tsconfig.build.json -> dist/
-npm test            # node --test test/*.test.ts (local fake HTTP server + stdio MCP tests)
+npm test            # node --test test/*.test.ts (local fake HTTP server, CLI and stdio MCP tests)
 ```
 
 ## Stack
