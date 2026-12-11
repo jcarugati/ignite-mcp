@@ -1586,6 +1586,7 @@ describe("local CLI (dist/cli.js)", () => {
     const session = crypto.randomUUID()
     const password = crypto.randomUUID()
     const fake = await startFakeIgniteServer({
+      validUsername: "18",
       validPassword: password,
       validSessions: new Set([session]),
       onApiRequest(req, res) {
@@ -1595,7 +1596,7 @@ describe("local CLI (dist/cli.js)", () => {
           error: req.cookie,
           cookies: parseCookieHeader(req.cookie),
           [req.cookie ?? "missing"]: "reflected key",
-          [req.cookie?.includes(session) ? session : password]: "reflected credential"
+          [req.cookie?.includes(session) ? session : `18:${password}`]: "reflected credential"
         }))
         return true
       }
@@ -1613,13 +1614,15 @@ describe("local CLI (dist/cli.js)", () => {
     assert.equal(JSON.parse(uncertain.stdout).ambiguous, true)
     const login = await cli(["cancel_booking", "--booking-id", "101", "--confirm"], {
       IGNITE_BASE_URL: fake.baseUrl,
-      IGNITE_USERNAME: "student@example.com",
+      IGNITE_USERNAME: "18",
       IGNITE_PASSWORD: password
     })
     assert.equal(login.code, 0)
     assert.equal(login.stderr, "")
     assert.ok(!login.stdout.includes("sess-1") && !login.stdout.includes(password))
-    assert.equal(JSON.parse(login.stdout).ambiguous, true)
+    const result = JSON.parse(login.stdout)
+    assert.equal(result.ambiguous, true)
+    assert.equal(result.bookings[0].hora, "18:00")
     assert.equal(fake.state.requests.filter((r) => r.method === "POST" && r.path !== "/ignite/login").length, 3)
   })
 })

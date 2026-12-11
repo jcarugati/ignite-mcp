@@ -41,7 +41,10 @@ const resultJson = (result: unknown): string => {
     cookie, cookie?.match(/(?:^|;\s*)gs_ignite=([^;]+)/)?.[1]
   ].flatMap((value) => value ? [value, encodeURIComponent(value)] : [])
   // Match whole tokens so a short login cannot rewrite dates or times.
-  const tokens = [...new Set(secrets)].sort((a, b) => b.length - a.length).map(Regex.escape).join("|")
+  const tokens = [...new Set(secrets)]
+    .sort((a, b) => b.length - a.length)
+    .map((value) => /^\d{2}$/.test(value) ? String.raw`(?<!\d\d:)${value}(?!:\d\d\b)` : Regex.escape(value))
+    .join("|")
   const pattern = new RegExp(
     String.raw`(?<![\p{L}\p{N}-])(?:${tokens})(?![\p{L}\p{N}-])|gs_ignite(?:=|%3[Dd])[^;\s]+`,
     "gu"
