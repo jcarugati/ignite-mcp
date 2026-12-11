@@ -1488,25 +1488,150 @@ describe("MCP server tools and input validation", () => {
   })
 })
 
+const runNode = (args: string[], env: NodeJS.ProcessEnv = {}) =>
+  new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "pipe"] })
+    let stdout = ""
+    let stderr = ""
+    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk })
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk })
+    child.on("error", reject)
+    child.on("close", (code) => resolve({ code, stdout, stderr }))
+  })
+
+describe("local CLI (dist/cli.js)", () => {
+  const cli = (args: string[], env?: NodeJS.ProcessEnv) =>
+    runNode([path.resolve(import.meta.dirname, "../dist/cli.js"), ...args], env)
+
+  it("shows help without credentials and fails cleanly without auth", async () => {
+    const help = await cli(["--help"])
+    assert.equal(help.code, 0)
+    assert.equal(help.stderr, "")
+    assert.match(help.stdout, /check_in --confirm/)
+    const missing = await cli(["list_my_bookings"])
+    assert.equal(missing.code, 1)
+    assert.equal(missing.stdout, "")
+    assert.match(missing.stderr, /IGNITE_SESSION_COOKIE/)
+  })
+
+  it("runs all ten operations with environment auth and one JSON result each", async (t) => {
+    const code = crypto.randomUUID()
+    const password = crypto.randomUUID()
+    const fake = await startFakeIgniteServer({
+      validUsername: "1",
+      validPassword: password,
+      onApiRequest(req, res) {
+        if (req.path !== "/ignite/ingreso" || req.query["c"] !== code) return false
+        res.writeHead(200, { "content-type": "text/html" })
+        res.end(`<div class="g-ingreso ok"><div class="g-ingreso-detalle">?c=${code}</div></div>`)
+        return true
+      }
+    })
+    t.after(fake.close)
+    const run = async (...args: string[]) => {
+      const result = await cli(args, {
+        IGNITE_BASE_URL: fake.baseUrl,
+        IGNITE_USERNAME: "1",
+        IGNITE_PASSWORD: password,
+        IGNITE_CHECKIN_CODE: code
+      })
+      assert.equal(result.code, 0)
+      assert.equal(result.stderr, "")
+      assert.ok(!result.stdout.includes(code) && !result.stdout.includes(password))
+      return JSON.parse(result.stdout)
+    }
+    assert.deepEqual(await run("list_my_bookings"), fake.state.bookings)
+    const range = await run("get_availability", "2026-12-21", "2026-12-27")
+    assert.equal(range[0].fecha, "2026-12-21")
+    assert.equal(range[1].fecha, "2026-12-27")
+    assert.equal((await run("list_schedule", "2026-12-22"))[0].fechaSolicitada, "2026-12-22")
+    assert.equal((await run("get_makeup_credits")).saldo.disponibles, 1)
+    assert.equal((await run("get_payment_summary")).total, 50000)
+    assert.equal((await run("list_notifications")).noLeidas, 1)
+    assert.equal((await run("list_news"))[0].title, "Feriado & horarios")
+    assert.equal((await run("book_slot", "--slot-id", "456", "--confirm")).confirmed, true)
+    assert.equal((await run("cancel_booking", "--booking-id", "101", "--confirm")).confirmed, true)
+    assert.equal((await run("check_in", "--confirm")).ok, true)
+    assert.deepEqual(
+      fake.state.requests.filter((r) => r.method === "POST" && r.path !== "/ignite/login").map((r) => JSON.parse(r.body)),
+      [{ idTurnoDisponibilidad: 456 }, { idReservaTurno: 101 }]
+    )
+  })
+
+  it("rejects invalid input, unconfirmed or imprecise writes and code arguments before HTTP", async (t) => {
+    const fake = await startFakeIgniteServer()
+    t.after(fake.close)
+    const env = { IGNITE_BASE_URL: fake.baseUrl, IGNITE_SESSION_COOKIE: `gs_ignite=${crypto.randomUUID()}` }
+    const missingCode = await cli(["check_in", "--confirm"], env)
+    assert.equal(missingCode.code, 1)
+    assert.equal(missingCode.stdout, "")
+    assert.match(missingCode.stderr, /IGNITE_CHECKIN_CODE/)
+    for (const args of [
+      ["unknown"], ["list_news", "--confirm"], ["get_availability", "2026-12-27", "2026-12-21"],
+      ["list_schedule", "2026-02-30"], ["book_slot", "--slot-id", "456"], ["cancel_booking", "--booking-id", "101"],
+      ["book_slot", "--booking-id", "101", "--confirm"], ["cancel_booking", "--slot-id", "456", "--confirm"],
+      ["cancel_booking", "--booking-id", "1e2", "--confirm"], ["book_slot", "--slot-id", "0", "--confirm"],
+      ["book_slot", "--slot-id", "9007199254740993", "--confirm"], ["book_slot", "--slot-id", "456", "--confirm", "extra"],
+      ["check_in"], ["check_in", "--confirm", "--code"], ["check_in", "--confirm", "--confirm"]
+    ]) {
+      const result = await cli(args, { ...env, IGNITE_CHECKIN_CODE: crypto.randomUUID() })
+      assert.equal(result.code, 1, args.join(" "))
+      assert.equal(result.stdout, "")
+      assert.match(result.stderr, /^ignite: /)
+    }
+    assert.equal(fake.state.requests.length, 0)
+  })
+
+  it("keeps reflected cookie data out of failures and ambiguous write results", async (t) => {
+    const session = crypto.randomUUID()
+    const password = crypto.randomUUID()
+    const fake = await startFakeIgniteServer({
+      validUsername: "18",
+      validPassword: password,
+      validSessions: new Set([session]),
+      onApiRequest(req, res) {
+        if (req.method !== "POST") return false
+        res.writeHead(req.path === "/ignite/api/reservar" ? 400 : 500, { "content-type": "application/json" })
+        res.end(JSON.stringify({
+          error: req.cookie,
+          cookies: parseCookieHeader(req.cookie),
+          [req.cookie ?? "missing"]: "reflected key",
+          [req.cookie?.includes(session) ? session : `18:${password}`]: "reflected credential"
+        }))
+        return true
+      }
+    })
+    t.after(fake.close)
+    const env = { IGNITE_BASE_URL: fake.baseUrl, IGNITE_SESSION_COOKIE: `gs_ignite=${session}` }
+    const rejected = await cli(["book_slot", "--slot-id", "456", "--confirm"], env)
+    assert.equal(rejected.code, 1)
+    assert.equal(rejected.stdout, "")
+    assert.ok(rejected.stderr && !rejected.stderr.includes(session))
+    const uncertain = await cli(["cancel_booking", "--booking-id", "101", "--confirm"], env)
+    assert.equal(uncertain.code, 0)
+    assert.equal(uncertain.stderr, "")
+    assert.ok(!uncertain.stdout.includes(session))
+    assert.equal(JSON.parse(uncertain.stdout).ambiguous, true)
+    const login = await cli(["cancel_booking", "--booking-id", "101", "--confirm"], {
+      IGNITE_BASE_URL: fake.baseUrl,
+      IGNITE_USERNAME: "18",
+      IGNITE_PASSWORD: password
+    })
+    assert.equal(login.code, 0)
+    assert.equal(login.stderr, "")
+    assert.ok(!login.stdout.includes("sess-1") && !login.stdout.includes(password))
+    const result = JSON.parse(login.stdout)
+    assert.equal(result.ambiguous, true)
+    assert.equal(result.bookings[0].hora, "18:00")
+    assert.equal(fake.state.requests.filter((r) => r.method === "POST" && r.path !== "/ignite/login").length, 3)
+  })
+})
+
 describe("stdio MCP entrypoint (dist/index.js)", () => {
   const entryPath = path.resolve(import.meta.dirname, "../dist/index.js")
 
   it("fails fast with a clear message when credentials are missing", async () => {
-    const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-      const child = spawn(process.execPath, [entryPath], {
-        env: { PATH: process.env["PATH"] ?? "" }
-      })
-      let stdout = ""
-      let stderr = ""
-      child.stdout.on("data", (chunk: Buffer) => {
-        stdout += chunk.toString("utf8")
-      })
-      child.stderr.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString("utf8")
-      })
-      child.on("error", reject)
-      child.on("close", (code) => resolve({ code, stdout, stderr }))
-    })
+    const result = await runNode([entryPath], { PATH: process.env["PATH"] ?? "" })
 
     assert.notEqual(result.code, 0)
     assert.equal(result.stdout, "")
@@ -1802,6 +1927,13 @@ describe("Public docs endpoint (api/docs.ts)", () => {
       assert.match(html, /Firefox.*Storage.*Cookies/i)
       assert.match(html, /Network tab.*without adding.*gs_ignite=.*again/i)
       assert.match(html, /dist\/index\.js/)
+      // Path 3 — Local CLI
+      assert.match(html, /href="#setup-cli"/)
+      assert.match(html, /node dist\/cli\.js --help/)
+      assert.match(html, /book_slot --slot-id ID --confirm/)
+      assert.match(html, /cancel_booking --booking-id ID --confirm/)
+      assert.match(html, /check_in --confirm/)
+      assert.match(html, /stderr with exit 1/)
       // Security warnings
       assert.match(html, /no JSON or Bearer token/i)
       assert.match(html, /full account access/i)
@@ -1842,6 +1974,7 @@ describe("Public docs endpoint (api/docs.ts)", () => {
             smokeTest: { body: { method: string }; curl: string; expected: string }
             clientNotes: { claudeCode: string; cursor: string; hermes: string }
           }
+          localCli: { commands: string[]; help: string; auth: string; writes: string; output: string }
           localStdio: {
             authOptions: Array<string>
             optionalCheckInEnv: string
@@ -1877,6 +2010,14 @@ describe("Public docs endpoint (api/docs.ts)", () => {
       assert.equal(json.setup.localStdio.optionalCheckInEnv, "IGNITE_CHECKIN_CODE")
       assert.equal("IGNITE_CHECKIN_CODE" in json.setup.localStdio.clientConfigTemplate.mcpServers.ignite.env, false)
       assert.ok(json.setup.localStdio.authOptions.some((o) => o.includes("IGNITE_SESSION_COOKIE") && o.includes("gs_ignite")))
+      const cli = json.setup.localCli
+      assert.ok(cli.commands.includes("node dist/cli.js --help"))
+      assert.match(cli.auth, /IGNITE_SESSION_COOKIE/)
+      assert.match(cli.writes, /--confirm.*IGNITE_CHECKIN_CODE/)
+      assert.match(cli.output, /JSON.*stdout.*stderr/)
+      for (const tool of liveTools) assert.ok(cli.help.includes(`  ${tool.name}`))
+      const root = docsEndpoint.fetch(new Request("https://ignite-mcp.vercel.app/?format=json"))
+      assert.deepEqual((await root.json()).setup.localCli, cli)
       assert.ok(json.security.length >= 3)
     } finally {
       await client.close()
