@@ -91,6 +91,31 @@ const TOOLS: ReadonlyArray<DocTool> = [
   }
 ]
 
+const memberSteps = (origin: string) => [
+  "On ChatGPT web, install your workspace plugin or, if authorized, choose Plugins → + → Add custom MCP server. Full support depends on plan and permissions (Business or Enterprise/Edu). Personal plans, mobile and Dot support are not guaranteed.",
+  `Use ${origin}/api/linked with OAuth and ChatGPT client ID metadata (CIMD). Review the warning, create and install. Other clients need operator registration. No local install or static key.`,
+  "Choose Connect or invoke a tool. Verify the HTTPS host, client and callback. Only proceed if you trust this independent operator. Their server receives your password and submits it to Gimnasys for validation. Gimnasys has no OAuth.",
+  "Enter your own Gimnasys username and password on the form. Optionally enter only your own entrance code from the gym QR to enable attendance. Leave it blank to disable. Never send secrets in chat.",
+  "Review access and select Sign in and allow access, or Cancel. The client handles the one-use code and token. The password is discarded. The session and optional code stay encrypted server-side.",
+  "Select the plugin with @ in a new chat. Try “List my upcoming bookings using list_my_bookings. Do not change anything.” Authorize each exact write separately. Check uncertain outcomes before retrying.",
+  "Reconnect after one hour or earlier gym expiry. Signing in again replaces this login’s previous link and code for the client. Refresh cached tools if check-in availability changes.",
+  `To disconnect or switch accounts, open ${origin}/api/disconnect and sign in with the same login to remove all its links. Remove the connection in your client too. In-flight actions cannot be recalled.`
+]
+const operatorSteps = [
+  "Use a stable HTTPS Vercel origin on Node 24+. Run docs/links.sql in a dedicated private Neon PostgreSQL database. Use the primary endpoint and a role with schema usage and table read/write access.",
+  "Set LINK_ORIGIN to the exact origin without a trailing slash. Secure LINK_DATABASE_URL (Neon connection string) and LINK_KEY (32 random bytes in hex). Separate environments, rate-limit login routes and disable sensitive request and response logging.",
+  'ChatGPT uses https://chatgpt.com/oauth/client.json with https://chatgpt.com/connector_platform_oauth_redirect. Optionally register another trusted public client via LINK_CLIENTS, e.g. [{"client_id":"my-client","redirect_uri":"https://client.example/callback"}]. Exact canonical HTTPS callbacks only, without query or fragment.',
+  "Verify the 401 challenge and discovery. Send the member URL as resource in both OAuth requests, with state on authorization, scope ignite, S256 PKCE and the same redirect URI. Forms expire in five minutes, codes in 60 seconds. Tokens last one hour without refresh. Clients can POST to /api/revoke.",
+  "Use the same gym login for relinking and disconnection. Aliases may be separate. Expired records are rejected immediately and swept on the next form. Gimnasys receives the code in its upstream HTTPS check-in query."
+]
+const memberTools = TOOLS.map(tool => {
+  if (!tool.mutates) return tool
+  if (tool.name === "check_in") return {
+    ...tool, input: "confirm: true", summary: "Only available with your own entrance code supplied during linking. Confirm each check-in."
+  }
+  return { ...tool, input: tool.input + ", confirm: true" }
+})
+
 const ENV_VARS: ReadonlyArray<DocEnvVar> = [
   {
     name: "IGNITE_USERNAME",
@@ -177,9 +202,8 @@ const SMOKE_TEST_BODY = {
   method: "tools/list"
 } as const
 
-const SMOKE_TEST_CURL = `export IGNITE_MCP_TOKEN="<your-MCP_AUTH_TOKEN>"
-curl -sS https://<your-app>.vercel.app/api/mcp \\
-  -H "Authorization: Bearer \${IGNITE_MCP_TOKEN}" \\
+const SMOKE_TEST_CURL = `printf 'Authorization: Bearer %s\\n' "$IGNITE_MCP_TOKEN" | curl -sS https://<your-app>.vercel.app/api/mcp \\
+  -H @- \\
   -H "Content-Type: application/json" \\
   -H "Accept: application/json, text/event-stream" \\
   -d '${JSON.stringify(SMOKE_TEST_BODY)}'`
@@ -208,24 +232,30 @@ const buildDocsJson = (origin: string) => ({
   version: "0.1.0",
   description: "MCP server for the Ignite Barbell student panel on Gimnasys.",
   transport: "streamable-http",
-  endpoint: `${origin}/api/mcp`,
-  auth: {
+  endpoint: `${origin}/api/linked`,
+  auth: { type: "oauth2", grant: "authorization_code", pkce: "S256", scope: "ignite", expiresIn: 3600 },
+  privateHermes: {
+    endpoint: `${origin}/api/mcp`,
+    tools: TOOLS,
     type: "bearer",
     mode: "single-user",
     oauth: false,
     header: "Authorization: Bearer <MCP_AUTH_TOKEN>",
     notes:
-      "Fails closed with 500 if MCP_AUTH_TOKEN is unset; otherwise unauthenticated requests return 401 and authenticated non-POST requests return 405. Deploy your own copy or run locally over stdio to use your own Ignite account."
+      "Fails closed with 500 if MCP_AUTH_TOKEN is unset; otherwise unauthenticated requests return 401 and authenticated non-POST requests return 405."
   },
   requiredHeaders: {
-    Authorization: "Bearer <MCP_AUTH_TOKEN>",
+    Authorization: "Bearer <OAuth access token>",
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream"
   },
   envVars: ENV_VARS,
   setup: {
+    members: memberSteps(origin),
+    operator: operatorSteps,
     localCli: LOCAL_CLI,
     vercelRemoteHttp: {
+      mode: "private single-user only",
       runtime: "Node.js 24+",
       repository: REPO_URL,
       tokenCommand: "openssl rand -hex 32",
@@ -256,7 +286,7 @@ const buildDocsJson = (origin: string) => ({
     "book_slot, cancel_booking, and check_in mutate real gym state (bookings or attendance) and must only be invoked when explicitly requested by the user.",
     "Gimnasys issues no Bearer/JSON token; the gs_ignite session cookie grants full account access."
   ],
-  tools: TOOLS,
+  tools: memberTools,
   links: {
     docsHtml: `${origin}/docs`,
     docsJson: `${origin}/docs?format=json`,
@@ -269,7 +299,7 @@ const buildDocsHtml = (origin: string): string => {
   const mcpUrl = `${origin}/api/mcp`
   const safeMcpUrl = escapeHtml(mcpUrl)
   const safeOrigin = escapeHtml(origin)
-  const toolRows = TOOLS.map((tool) => {
+  const toolRows = memberTools.map((tool) => {
     const badge = tool.mutates
       ? '<span class="badge write">Write</span>'
       : '<span class="badge read">Read</span>'
@@ -311,7 +341,7 @@ const buildDocsHtml = (origin: string): string => {
     h1 { margin: 0 0 0.25rem; font-size: 1.75rem; }
     h2 { margin: 2.25rem 0 0.75rem; font-size: 1.2rem; border-bottom: 1px solid var(--border); padding-bottom: 0.35rem; }
     h3 { margin: 1.4rem 0 0.5rem; font-size: 1.02rem; }
-    p, li { color: var(--fg); }
+    p, li { color: var(--fg); overflow-wrap: anywhere; }
     ol, ul { padding-left: 1.35rem; margin: 0.5rem 0 0.9rem; }
     li { margin: 0.35rem 0; }
     .subtitle { color: var(--muted); margin: 0 0 1.25rem; }
@@ -344,7 +374,9 @@ const buildDocsHtml = (origin: string): string => {
     <p class="subtitle">MCP server (Streamable HTTP &amp; stdio) for the Ignite Barbell student panel on Gimnasys.</p>
 
     <div class="links">
-      <a href="#setup-vercel">Deploy on Vercel</a>
+      <a href="#members">Connect your account</a>
+      <a href="#operator">Operator setup</a>
+      <a href="#setup-vercel">Private Hermes</a>
       <a href="#setup-stdio">Run locally (stdio)</a>
       <a href="#setup-cli">Local CLI</a>
       <a href="#env-vars">Environment variables</a>
@@ -355,22 +387,31 @@ const buildDocsHtml = (origin: string): string => {
       <a href="${REPO_URL}">GitHub repo</a>
     </div>
 
-    <h2>Endpoint &amp; Authentication</h2>
+    <h2 id="members">Connect your own account</h2>
+    <div class="box"><strong>Member URL</strong> <code>${safeOrigin}/api/linked</code></div>
+    <ol>${memberSteps(origin).map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
+    <a href="${safeOrigin}/api/disconnect">Disconnect my account</a>
+
+    <h2 id="operator">Operator setup for members</h2>
+    <ol>${operatorSteps.map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
+    <a href="${REPO_URL}/blob/HEAD/docs/links.sql">Database schema</a> ·
+    <a href="https://developers.openai.com/plugins/build/auth">ChatGPT authentication</a>
+    <h2>Private Hermes and local alternatives</h2>
     <div class="box">
       <p style="margin:0 0 0.5rem"><strong>MCP Endpoint:</strong> <code>POST ${safeMcpUrl}</code></p>
-      <p style="margin:0"><strong>Auth:</strong> Single-user static Bearer token (<code>Authorization: Bearer &lt;MCP_AUTH_TOKEN&gt;</code>). No interactive OAuth flow. Fails closed with <code>500</code> if <code>MCP_AUTH_TOKEN</code> is unset; otherwise unauthenticated requests (including opening <code>/api/mcp</code> in a browser) return <code>401</code> and authenticated non-<code>POST</code> requests return <code>405</code>. To connect your own Ignite account, deploy your own copy on Vercel or run locally over stdio below.</p>
+      <p style="margin:0"><strong>Auth:</strong> Single-user static Bearer token (<code>Authorization: Bearer &lt;MCP_AUTH_TOKEN&gt;</code>). Private operator account only. Never share this token with members. Fails closed with <code>500</code> if <code>MCP_AUTH_TOKEN</code> is unset; otherwise unauthenticated requests (including opening <code>/api/mcp</code> in a browser) return <code>401</code> and authenticated non-<code>POST</code> requests return <code>405</code>.</p>
     </div>
 
     <h2>End-to-End Setup</h2>
     <p>Use Vercel for remote MCP, stdio for local MCP, or the local CLI for agents without MCP support.</p>
 
-    <h3 id="setup-vercel">Path 1 — Deploy your own copy on Vercel (Remote Streamable HTTP)</h3>
+    <h3 id="setup-vercel">Path 1 — Private Vercel deployment (single user)</h3>
     <ol>
       <li><strong>Fork or import the repo:</strong> import <a href="${REPO_URL}"><code>jcarugati/ignite-mcp</code></a> into Vercel using the <strong>Node.js 24+</strong> runtime. <code>vercel.json</code> runs <code>npm run typecheck &amp;&amp; npm run build</code> automatically.</li>
       <li><strong>Generate a strong Bearer token</strong> for <code>MCP_AUTH_TOKEN</code>:
         <pre><code>openssl rand -hex 32</code></pre>
       </li>
-      <li><strong>Set Sensitive Environment Variables</strong> in Vercel for <strong>Production</strong> and <strong>Preview</strong>:
+      <li><strong>Set Sensitive Environment Variables</strong> in Vercel only in your private environment:
         <ul>
           <li><code>IGNITE_USERNAME</code> — your Ignite Barbell student username.</li>
           <li><code>IGNITE_PASSWORD</code> — your Ignite Barbell student password.</li>
@@ -439,7 +480,7 @@ npm run build</code></pre>
     <div class="warn"><strong>Write safety.</strong> ${escapeHtml(LOCAL_CLI.writes)}</div>
     <pre><code>${escapeHtml(CLI_HELP)}</code></pre>
 
-    <h2 id="env-vars">Environment Variables</h2>
+    <h2 id="env-vars">Private and local environment Variables</h2>
     <div class="table-wrap">
       <table>
         <thead>
@@ -451,7 +492,8 @@ npm run build</code></pre>
       </table>
     </div>
 
-    <h2 id="tools">Tools (${TOOLS.length})</h2>
+    <h2 id="tools">Member tools (${TOOLS.length})</h2>
+    <p>Member inputs are shown below. Private MCP omits confirm and accepts an optional check-in code or its private default.</p>
     <div class="table-wrap">
       <table>
         <thead>

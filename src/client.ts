@@ -51,6 +51,7 @@ export interface IgniteClientConfig {
   readonly sessionCookie?: Redacted.Redacted<string>
   readonly checkInCode?: Redacted.Redacted<string>
   readonly requestTimeoutMs?: number
+  readonly linked?: { onExpiry(): void; onWrite(): void }
 }
 
 export const configFromEnv = (env: NodeJS.ProcessEnv = process.env): IgniteClientConfig => {
@@ -241,6 +242,7 @@ const manualFetchLayer = FetchHttpClient.layer.pipe(
 )
 
 export class IgniteClient extends Context.Service<IgniteClient, {
+  readonly loginSession: Effect.Effect<Redacted.Redacted<string>, IgniteAuthError>
   readonly listMyBookings: Effect.Effect<unknown, IgniteClientError>
   getAvailability(start: string, end: string): Effect.Effect<unknown, IgniteClientError>
   listSchedule(date: string): Effect.Effect<unknown, IgniteClientError>
@@ -394,6 +396,24 @@ export class IgniteClient extends Context.Service<IgniteClient, {
             })
           )
 
+        // Export only the cookie issued by the validated POST, never the browser or login jar.
+        const loginSession = Effect.gen(function*() {
+          yield* performLogin(0)
+          const cookies = (yield* Ref.get(cookiesRef)).filter((c) => c.name === SESSION_COOKIE_NAME)
+          const session = cookies[0]
+          if (!session || cookies.length !== 1 || !session.valueEncoded) {
+            return yield* new IgniteAuthError({ message: "Expected one login session." })
+          }
+          return Redacted.make(`${SESSION_COOKIE_NAME}=${session.valueEncoded}`)
+        })
+
+        const expired = (res: HttpClientResponse.HttpClientResponse) => {
+          const denied = isLoginRedirect(res.status, res.headers["location"]) ||
+            (config.linked !== undefined && (res.status === 401 || res.status === 403))
+          if (denied) config.linked?.onExpiry()
+          return denied
+        }
+
         const sendGetOnce = (
           state: SessionState,
           path: string,
@@ -420,7 +440,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
               )
             )
 
-            if (isLoginRedirect(res.status, res.headers["location"])) {
+            if (expired(res)) {
               yield* drainBody(res)
               return { _tag: "expired", reason: "redirect" } as const
             }
@@ -434,6 +454,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
 
             const contentType = res.headers["content-type"]
             if (!isJsonContentType(contentType)) {
+              config.linked?.onExpiry()
               yield* drainBody(res)
               return {
                 _tag: "expired",
@@ -540,7 +561,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
               )
             )
 
-            if (isLoginRedirect(res.status, res.headers["location"])) {
+            if (expired(res)) {
               yield* drainBody(res)
               return { _tag: "expired", reason: "redirect" } as const
             }
@@ -572,6 +593,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
             )
 
             if (isExpectedHtml?.(html) !== true && isLoginFormHtml(html)) {
+              config.linked?.onExpiry()
               return { _tag: "expired", reason: "login-page" } as const
             }
 
@@ -651,7 +673,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
             }
 
             const res = executed.res
-            if (isLoginRedirect(res.status, res.headers["location"])) {
+            if (expired(res)) {
               yield* drainBody(res)
               return { _tag: "expired" } as const
             }
@@ -682,6 +704,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
                 return { _tag: "ok", response: null } as const
               }
               if (!isJsonContentType(contentType)) {
+                if (isLoginFormHtml(text)) config.linked?.onExpiry()
                 return {
                   _tag: "ambiguous",
                   response: null,
@@ -743,6 +766,10 @@ export class IgniteClient extends Context.Service<IgniteClient, {
           const beforeIds = extractBookingIds(beforeBookings)
 
           const state = yield* Ref.get(sessionRef)
+          if (config.linked && path === "/api/cancelar" && !beforeIds?.has(body["idReservaTurno"] ?? 0)) {
+            return yield* new IgniteApiError({ message: "Booking is not in this account." })
+          }
+          config.linked?.onWrite()
           let outcome = yield* sendPostOnce(state, path, body)
 
           // Only retry a write when the server returned an exact same-origin 302 to login before running it.
@@ -781,7 +808,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
               response: outcome.response,
               bookings: null,
               ambiguous: true,
-              error
+              error: config.linked ? "Could not verify the change. Relink if needed and inspect bookings before retrying." : error
             }
           }
 
@@ -792,7 +819,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
               response: outcome.response,
               bookings,
               ambiguous: true,
-              error: outcome.error
+              error: config.linked ? "Uncertain result. Inspect bookings before retrying." : outcome.error
             }
           }
 
@@ -870,6 +897,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
           }
 
           const rawCode = Redacted.value(resolvedCode)
+          config.linked?.onWrite()
           const html = yield* getHtml(
             "/ingreso",
             { c: resolvedCode },
@@ -891,6 +919,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
         })
 
         return IgniteClient.of({
+          loginSession,
           listMyBookings,
           getAvailability,
           listSchedule,

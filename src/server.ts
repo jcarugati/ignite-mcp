@@ -3,6 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { Cause, Effect, Exit } from "effect"
 import { z } from "zod"
 import { IgniteClient, type IgniteClientError } from "./client.ts"
+import { scope } from "./links.ts"
 import { isValidIsoDate } from "./validation.ts"
 
 const READ_ONLY_ANNOTATIONS = {
@@ -89,7 +90,13 @@ const runTool = async (
   }
 }
 
-export const createIgniteMcpServer = (runEffect: IgniteEffectRunner): McpServer => {
+export type ToolMode = "private" | "member" | "memberWithCheckIn"
+
+export const createIgniteMcpServer = (runEffect: IgniteEffectRunner, mode: ToolMode = "private"): McpServer => {
+  const linked = mode !== "private"
+  const auth = linked ? { _meta: { securitySchemes: [{ type: "oauth2", scopes: [scope] }] } } : {}
+  const read = { annotations: READ_ONLY_ANNOTATIONS, ...auth }
+  const write = { annotations: WRITE_ANNOTATIONS, ...auth }
   const server = new McpServer({
     name: "ignite-mcp",
     version: "0.1.0"
@@ -100,7 +107,7 @@ export const createIgniteMcpServer = (runEffect: IgniteEffectRunner): McpServer 
     {
       description:
         "List upcoming booked classes for the authenticated Ignite Barbell student. Dates and times have no zone and use America/Argentina/Buenos_Aires.",
-      annotations: READ_ONLY_ANNOTATIONS
+      ...read
     },
     () => runTool(runEffect, IgniteClient.use((client) => client.listMyBookings))
   )
@@ -111,7 +118,7 @@ export const createIgniteMcpServer = (runEffect: IgniteEffectRunner): McpServer 
       description:
         "Check daily class slot availability across a YYYY-MM-DD date range (America/Argentina/Buenos_Aires).",
       inputSchema: availabilityInputSchema,
-      annotations: READ_ONLY_ANNOTATIONS
+      ...read
     },
     ({ start, end }) => runTool(runEffect, IgniteClient.use((client) => client.getAvailability(start, end)))
   )
@@ -122,7 +129,7 @@ export const createIgniteMcpServer = (runEffect: IgniteEffectRunner): McpServer 
       description:
         "List class time slots and remaining spots for a single YYYY-MM-DD date (America/Argentina/Buenos_Aires).",
       inputSchema: scheduleInputSchema,
-      annotations: READ_ONLY_ANNOTATIONS
+      ...read
     },
     ({ date }) => runTool(runEffect, IgniteClient.use((client) => client.listSchedule(date)))
   )
@@ -132,7 +139,7 @@ export const createIgniteMcpServer = (runEffect: IgniteEffectRunner): McpServer 
     {
       description:
         "Check available make-up class credits (turnos a favor) and their expiration date (America/Argentina/Buenos_Aires).",
-      annotations: READ_ONLY_ANNOTATIONS
+      ...read
     },
     () => runTool(runEffect, IgniteClient.use((client) => client.getMakeupCredits))
   )
@@ -142,7 +149,7 @@ export const createIgniteMcpServer = (runEffect: IgniteEffectRunner): McpServer 
     {
       description:
         "Read the pending payment summary without initiating any payment.",
-      annotations: READ_ONLY_ANNOTATIONS
+      ...read
     },
     () => runTool(runEffect, IgniteClient.use((client) => client.getPaymentSummary))
   )
@@ -152,7 +159,7 @@ export const createIgniteMcpServer = (runEffect: IgniteEffectRunner): McpServer 
     {
       description:
         "List account notifications and announcements (GET /api/notificaciones), including unread count (noLeidas) and items. Timestamps (fecha_creacion) are UTC.",
-      annotations: READ_ONLY_ANNOTATIONS
+      ...read
     },
     () => runTool(runEffect, IgniteClient.use((client) => client.listNotifications))
   )
@@ -162,18 +169,19 @@ export const createIgniteMcpServer = (runEffect: IgniteEffectRunner): McpServer 
     {
       description:
         "Read gym news and announcements parsed from the server-rendered /noticias page (title, body, tag, date, image, featured).",
-      annotations: READ_ONLY_ANNOTATIONS
+      ...read
     },
     () => runTool(runEffect, IgniteClient.use((client) => client.listNews))
   )
 
+  const confirmation = z.literal(true).describe("Only after the user explicitly authorizes this exact action.")
   server.registerTool(
     "book_slot",
     {
       description:
         "Book an available class slot (POST /api/reservar). Changes a real booking and requires explicit user authorization for that exact slot. Pass idTurnoDisponibilidad from list_schedule. Confirms state via GET /api/mis-turnos and never auto-retries after timeout or ambiguous responses.",
-      inputSchema: bookSlotInputSchema,
-      annotations: WRITE_ANNOTATIONS
+      inputSchema: linked ? bookSlotInputSchema.extend({ confirm: confirmation }) : bookSlotInputSchema,
+      ...write
     },
     ({ idTurnoDisponibilidad }) =>
       runTool(runEffect, IgniteClient.use((client) => client.bookSlot(idTurnoDisponibilidad)))
@@ -184,12 +192,21 @@ export const createIgniteMcpServer = (runEffect: IgniteEffectRunner): McpServer 
     {
       description:
         "Cancel an existing booked class (POST /api/cancelar). Changes a real booking and requires explicit user authorization for that exact slot. Pass idReservaTurno from list_my_bookings (NOT the slot ID from list_schedule). Confirms state via GET /api/mis-turnos and never auto-retries after timeout or ambiguous responses.",
-      inputSchema: cancelBookingInputSchema,
-      annotations: WRITE_ANNOTATIONS
+      inputSchema: linked ? cancelBookingInputSchema.extend({ confirm: confirmation }) : cancelBookingInputSchema,
+      ...write
     },
     ({ idReservaTurno }) =>
       runTool(runEffect, IgniteClient.use((client) => client.cancelBooking(idReservaTurno)))
   )
+
+  if (mode === "memberWithCheckIn") {
+    server.registerTool("check_in", {
+      description: "Record real gym attendance only after an explicit request to check in. Never ask for a code or retry automatically.",
+      inputSchema: z.strictObject({ confirm: confirmation }),
+      ...write
+    }, () => runTool(runEffect, IgniteClient.use(client => client.checkIn())))
+  }
+  if (linked) return server
 
   server.registerTool(
     "check_in",
@@ -197,7 +214,7 @@ export const createIgniteMcpServer = (runEffect: IgniteEffectRunner): McpServer 
       description:
         "Record real gym attendance check-in (GET /ingreso?c=<code>). Mutates real gym attendance and must ONLY be called when the user explicitly asks to check in. Pass an optional QR code or omit it to use the server's IGNITE_CHECKIN_CODE environment variable. Never logs or echoes the code and never retries after timeout or non-auth errors.",
       inputSchema: checkInInputSchema,
-      annotations: WRITE_ANNOTATIONS
+      ...write
     },
     ({ code }) => runTool(runEffect, IgniteClient.use((client) => client.checkIn(code)))
   )
