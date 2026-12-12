@@ -1901,6 +1901,9 @@ describe("Public docs endpoint (api/docs.ts)", () => {
       assert.match(res.headers.get("content-type") ?? "", /^text\/html/i)
       const html = await res.text()
       assert.match(html, /https:\/\/ignite-mcp\.vercel\.app\/api\/mcp/)
+      assert.match(html, /https:\/\/ignite-mcp\.vercel\.app\/api\/linked/)
+      assert.match(html, /Sign in and allow access/)
+      assert.match(html, /LINK_CLIENTS/)
       assert.match(html, /Authorization: Bearer/)
       assert.match(html, /\/openapi\.json/)
       assert.match(html, /list_my_bookings/)
@@ -1965,6 +1968,8 @@ describe("Public docs endpoint (api/docs.ts)", () => {
       assert.match(res.headers.get("content-type") ?? "", /^application\/json/i)
       const json = (await res.json()) as {
         endpoint: string
+        privateHermes: { endpoint: string }
+        auth: { type: string }
         tools: Array<{ name: string; mutates: boolean }>
         envVars: Array<{ name: string; sensitive: boolean }>
         setup: {
@@ -1984,7 +1989,9 @@ describe("Public docs endpoint (api/docs.ts)", () => {
         security: Array<string>
         links: { openapi: string }
       }
-      assert.equal(json.endpoint, "https://ignite-mcp.vercel.app/api/mcp")
+      assert.equal(json.privateHermes.endpoint, "https://ignite-mcp.vercel.app/api/mcp")
+      assert.equal(json.endpoint, "https://ignite-mcp.vercel.app/api/linked")
+      assert.equal(json.auth.type, "oauth2")
       assert.equal(json.links.openapi, "https://ignite-mcp.vercel.app/openapi.json")
       assert.deepEqual(
         json.tools.map((t) => t.name).sort(),

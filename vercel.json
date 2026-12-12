@@ -3,6 +3,9 @@
   "buildCommand": "npm run typecheck && npm run build && mkdir -p .vercel-public && printf 'User-agent: *\\nAllow: /\\nDisallow: /api/mcp\\n' > .vercel-public/robots.txt",
   "outputDirectory": ".vercel-public",
   "rewrites": [
+    { "source": "/.well-known/oauth-protected-resource", "destination": "/api/resource" },
+    { "source": "/.well-known/oauth-protected-resource/api/linked", "destination": "/api/resource" },
+    { "source": "/.well-known/oauth-authorization-server", "destination": "/api/issuer" },
     { "source": "/", "destination": "/api/docs" },
     { "source": "/docs", "destination": "/api/docs" },
     { "source": "/openapi.json", "destination": "/api/docs?format=openapi" }

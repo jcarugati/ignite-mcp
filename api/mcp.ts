@@ -1,8 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto"
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"
 import { ManagedRuntime } from "effect"
 import { IgniteClient, type IgniteConfigError } from "../src/client.ts"
-import { createIgniteMcpServer } from "../src/server.ts"
+import { serveMcp } from "../src/http.ts"
 
 export interface McpHttpHandlerOptions {
   readonly getAuthToken?: () => string | undefined
@@ -50,36 +49,7 @@ export const createMcpHttpHandler = (
       )
     }
 
-    if (request.method !== "POST") {
-      return Response.json(
-        {
-          jsonrpc: "2.0",
-          error: { code: -32000, message: "Method not allowed." },
-          id: null
-        },
-        { status: 405, headers: { allow: "POST" } }
-      )
-    }
-
-    const runtime = getRuntime()
-    const server = createIgniteMcpServer((effect) => runtime.runPromiseExit(effect))
-    const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true })
-
-    try {
-      await server.connect(transport)
-      return await transport.handleRequest(request)
-    } catch {
-      return Response.json(
-        {
-          jsonrpc: "2.0",
-          error: { code: -32603, message: "Internal server error." },
-          id: null
-        },
-        { status: 500 }
-      )
-    } finally {
-      await server.close()
-    }
+    return serveMcp(request, (effect) => getRuntime().runPromiseExit(effect))
   }
 }
 

@@ -2,13 +2,34 @@
 
 MCP server and [local CLI](#local-cli-for-agents-without-mcp) for the Ignite Barbell student panel on Gimnasys (`https://gimnasys.com/ignite`), exposing read-only queries (bookings, availability, schedules, make-up credits, payment summary, notifications, gym news) and three explicit state-changing tools (`book_slot`, `cancel_booking`, `check_in`).
 
+## Connect your own account
+
+**Member URL — `https://<operator-host>/api/linked`**. Everyone uses the same URL with a separate sign-in. No local install, shared key or copied cookie. The operator must complete [hosted setup](#hosted-setup) first.
+
+1. Use a trusted MCP client with OAuth. On ChatGPT web, install the workspace plugin if available. If authorized to create it, open **Plugins → + → Add custom MCP server**, enter the member URL, choose OAuth with client ID metadata (CIMD), review the warning, create and install. Full custom MCP support depends on plan and permissions. [OpenAI documents Business and Enterprise/Edu on web](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt). Don't assume personal plans, mobile, or Dot support this. Other clients need an allowlisted public client ID, exact callback, resource indicators and S256 PKCE.
+2. Choose **Connect** or invoke a tool to open the operator’s HTTPS sign-in page. Verify its host and the named client and callback. This is an independent service. The operator's server receives your password, submits the normal login form to Gimnasys and checks the dashboard redirect and new session cookie. Gimnasys does not provide OAuth. Only proceed if you trust the service with your account.
+3. Enter **your own** Gimnasys username and password there. To enable attendance, optionally enter just your own entrance code from the gym QR. Leave it empty to disable check-in. Never send credentials or codes in a conversation, tool arguments or a link.
+4. Review the delegated reads and booking changes. Select **Sign in and allow access** or **Cancel**. The client gets a one-use authorization code at its registered callback, exchanges it with its private PKCE verifier, and handles the access token. The password is discarded. The gym cookie and optional code stay encrypted on the server.
+5. In a new chat select the plugin with `@`. Try **“List my upcoming bookings using list_my_bookings. Do not change anything.”** Approve each exact write separately. Linked writes require `confirm: true` and the relevant booking or slot ID. Linked `check_in` accepts only confirmation and is unavailable without your code. The client must enforce actual user consent. If tools are cached, refresh after changing check-in access. Verify uncertain outcomes before retrying.
+6. Reconnect after **one hour from exchange** or sooner if Gimnasys expires the session. No refresh token or automatic password login. Starting a form gives you five minutes, then an approved code lasts 60 seconds. Successful sign-in replaces the link for the same login and client, including its entrance code. To switch accounts, disconnect the old login first.
+7. To remove all links for that login, visit `https://<operator-host>/api/disconnect`, sign in again with the same login and select **Sign in and disconnect**. Remove the connection in your client too. Clients can revoke their own access token at `/api/revoke`. Removal in a client alone may not revoke server access. Revocation blocks subsequent requests and deletes the stored session and code. It cannot recall in-flight operations or data already delivered.
+
+### Hosted setup
+
+1. Use a stable HTTPS origin on Vercel with Node 24+ and public discovery and callback routes. Use a dedicated Neon PostgreSQL database on its primary endpoint. Run [docs/links.sql](docs/links.sql) once as the database owner. Give a private runtime role schema usage and SELECT, INSERT, UPDATE and DELETE on the three tables. No anonymous database access.
+2. Set `LINK_ORIGIN` to the exact origin (no path or trailing slash). Set sensitive `LINK_DATABASE_URL` to the Neon connection string and `LINK_KEY` to 32 cryptographically random bytes as 64 hex characters via your secret manager. Use isolated values for each environment. Never log request or response bodies, authorization headers, cookies, URL queries or database credentials. Disable sensitive tracing. Protect the login routes with ingress rate limits in addition to the database limits. Keep the clock and database available. Missing configuration fails closed.
+3. [ChatGPT CIMD](https://developers.openai.com/plugins/build/auth) is pinned to `https://chatgpt.com/oauth/client.json` and `https://chatgpt.com/connector_platform_oauth_redirect`. Check those exact values in the plugin UI. For another trusted public client optionally set `LINK_CLIENTS` to a JSON array such as `[{"client_id":"my-client","redirect_uri":"https://client.example/callback"}]`. One entry per exact canonical HTTPS callback, no query, fragment, wildcard, or client secret. No open registration. Only ChatGPT metadata is fetched. Approving a client delegates all supported operations to it.
+4. After an authorized deployment, check that the member URL gives a 401 challenge, follow its protected-resource metadata to `/.well-known/oauth-authorization-server` and test the read above. [MCP authorization](https://modelcontextprotocol.io/specification/latest/basic/authorization) uses the exact member URL as resource in both requests, scope `ignite`, state, and authorization code with S256. OAuth 2.1 clients may omit the redirect URI at exchange. If supplied, it must match exactly. All clients authenticate with `none` plus PKCE. Never use the operator's Bearer here.
+
+Links use a keyed digest of the exact username because the gym provides no verified immutable ID. Use the same spelling and case for disconnect. Alternate login aliases may need separate disconnection. Each request gets a new cookie-only runtime. PostgreSQL atomically consumes forms and activates grants. Link rows contain keyed digests, public client metadata, expiry, status and AES-256-GCM encrypted session material. Expired rows are rejected immediately and swept on the next form creation. Set a database retention policy for backups. Key rotation invalidates existing links. A malicious host can see submitted credentials and active session data. Gimnasys requires the entrance code in the upstream HTTPS check-in query, so its own infrastructure may see that code. No other client receives it. This unofficial integration depends on the gym's current web login, cookies and HTML.
+
 ## Problem
 
 The gym panel has no public API. Its frontend calls session-protected JSON routes. An unofficial spec of those routes lives in [`docs/openapi.json`](docs/openapi.json).
 
 ## Tools
 
-One stdio MCP server exposing seven read-only tools and three state-changing tools:
+The table shows private and stdio inputs. Member writes also require explicit confirmation and never accept an entrance code.
 
 | Tool | Route | Input | Mutates state |
 |------|-------|-------|---------------|
@@ -32,15 +53,15 @@ One stdio MCP server exposing seven read-only tools and three state-changing too
   - Never auto-retried after a timeout, network error, or ambiguous response (an exact same-origin `302` to `/ignite/login` before the request ran may re-login and retry once).
   - After every booking `POST` (success or ambiguous), the server calls `GET /api/mis-turnos` and returns `{ confirmed, response, bookings }` (plus `ambiguous: true` and `error` if the write outcome was ambiguous).
   - `check_in` validates the code server-side on `GET /ingreso?c=<code>` (no confirmation POST), parses the `.g-ingreso` HTML card into `{ status, ok, title, detail, studentName?, plan? }`, and never logs or echoes the check-in code or query string.
-  - If an error response is JSON with an `error` field, that message is surfaced directly.
+  - Linked tools return generic failures to avoid exposing upstream diagnostics. Private MCP surfaces JSON error messages directly.
 - Note: neither booking `POST` route nor a real check-in code has been executed against the live Gimnasys server; booking payloads/responses are inferred from the frontend and verified against the local fake server, and `/ingreso` HTML states were verified via a read-only probe without a code (`docs/openapi.json` v0.4.0 predates that read-only probe and keeps `/ingreso` documented as unvisited navigation).
 
 ## Out of scope
 
 - Payments, profile edits, and admin functions.
-- Persisting sessions or credentials to disk.
+- Persisting passwords or local sessions to disk.
 
-## Session handling
+## Private and local session handling
 
 - Login flow: `GET /ignite/login` followed by `POST /ignite/login` (`application/x-www-form-urlencoded` with `username` and `password`). A live read-only probe verified that a successful login returns `302` with `Location: /ignite/dashboard` and sets the `gs_ignite` cookie, which is kept in memory only. (`docs/openapi.json` v0.4.0 leaves `/login` POST details marked unverified; failed login behavior also remains unverified and is assumed to redirect back to `/ignite/login`.)
 - Requests use `redirect: "manual"`. On API calls, a same-origin `302` to `/ignite/login` (or a non-JSON response on GETs) triggers one re-login and one retry, then fails with a clear error.
@@ -116,15 +137,15 @@ Configure your MCP client to spawn `node /path/to/ignite-mcp/dist/index.js` over
 }
 ```
 
-## Deploy on Vercel
+## Private Hermes deployment on Vercel
 
 The repository includes a stateless Streamable HTTP endpoint at `api/mcp.ts` for hosting on Vercel Functions (Node.js runtime) while keeping the local stdio entrypoint (`dist/index.js`) working.
 
-- **Single-user / static Bearer auth (no OAuth)**: each Vercel deployment serves the single Ignite account configured in its environment variables and does not implement interactive OAuth login. Opening `/api/mcp` in a browser returns `401 Unauthorized` by design; other users should deploy their own Vercel instance or run the server locally over stdio.
+- **Private legacy URL — `/api/mcp`** serves only the operator account behind `MCP_AUTH_TOKEN`. Keep this token private. Do not give it to members. The shared handler never reads these settings. For a member-only deployment omit all private variables and leave this path disabled.
 - **Public docs endpoints**: `GET /` and `GET /docs` serve HTML docs (or JSON with `Accept: application/json` / `?format=json`), and `GET /openapi.json` serves [`docs/openapi.json`](docs/openapi.json).
 
 1. **Import the repository** in Vercel (Node.js 24+/26 runtime; `vercel.json` runs `npm run typecheck && npm run build`).
-2. **Set sensitive environment variables** (Production and Preview):
+2. **Set sensitive environment variables** only for the private deployment:
    - `IGNITE_USERNAME` — Ignite Barbell username
    - `IGNITE_PASSWORD` — Ignite Barbell password
    - `MCP_AUTH_TOKEN` — high-entropy Bearer token required by `/api/mcp` (fails closed with HTTP `500` if unset; requests without a matching `Authorization: Bearer <token>` receive HTTP `401`)
@@ -154,8 +175,7 @@ Export your Bearer token into `IGNITE_MCP_TOKEN` (from your shell or secret mana
 Direct HTTP requests to `POST /api/mcp` require `Authorization: Bearer <token>`, `Content-Type: application/json`, and `Accept: application/json, text/event-stream` (authenticated non-`POST` methods return `405`):
 
 ```bash
-curl -sS https://ignite-mcp.vercel.app/api/mcp \
-  -H "Authorization: Bearer ${IGNITE_MCP_TOKEN}" \
+printf 'Authorization: Bearer %s\n' "$IGNITE_MCP_TOKEN" | curl -sS https://ignite-mcp.vercel.app/api/mcp -H @- \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
@@ -172,10 +192,7 @@ If you want to run the server directly with a copied browser session instead of 
    - **Chrome / Chromium**: **Application** → **Cookies** → `https://gimnasys.com` → copy the `gs_ignite` cookie value.
    - **Firefox**: **Storage** → **Cookies** → `https://gimnasys.com` → copy the `gs_ignite` cookie value.
    - Alternatively, open the **Network** tab, click any `/ignite/api/` request, and copy its `Cookie` request header.
-3. Pass it in `IGNITE_SESSION_COOKIE`:
-   ```bash
-   IGNITE_SESSION_COOKIE="gs_ignite=<value>" node dist/index.js
-   ```
+3. Inject the full cookie header via `IGNITE_SESSION_COOKIE` in your secret manager.
    When `IGNITE_SESSION_COOKIE` is set without `IGNITE_USERNAME`/`IGNITE_PASSWORD`, the server skips `/login`. If the cookie expires (`302` to `/ignite/login`), tool calls fail with a clear `"Session expired; copy a fresh IGNITE_SESSION_COOKIE from your browser."` error.
 
 > **Security warning**: The `gs_ignite` cookie grants the same account access as your password. Store it only in a password manager or ephemeral local environment, and **never** paste it in chat messages, git-tracked configs, or logs.
@@ -185,7 +202,7 @@ If you want to run the server directly with a copied browser session instead of 
 ```bash
 npm run typecheck   # tsc --noEmit (strict, exactOptionalPropertyTypes, noUncheckedIndexedAccess)
 npm run build       # tsc -p tsconfig.build.json -> dist/
-npm test            # node --test test/*.test.ts (local fake HTTP server, CLI and stdio MCP tests)
+npm test            # node --test test/*.test.ts (local fake gym, PGlite PostgreSQL, OAuth, HTTP, CLI and stdio)
 ```
 
 ## Stack
