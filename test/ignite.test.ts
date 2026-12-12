@@ -3,7 +3,7 @@ import { spawn } from "node:child_process"
 import http from "node:http"
 import type { AddressInfo } from "node:net"
 import path from "node:path"
-import { describe, it } from "node:test"
+import { afterEach, beforeEach, describe, it } from "node:test"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
@@ -1889,9 +1889,35 @@ describe("Vercel Streamable HTTP handler (api/mcp.ts)", () => {
 })
 
 describe("Public docs endpoint (api/docs.ts)", () => {
+  const originalOrigin = process.env["LINK_ORIGIN"]
+  beforeEach(() => { delete process.env["LINK_ORIGIN"] })
+  afterEach(() => {
+    if (originalOrigin === undefined) delete process.env["LINK_ORIGIN"]
+    else process.env["LINK_ORIGIN"] = originalOrigin
+  })
+
+  it("uses the configured HTTPS origin for member links on aliases", async () => {
+    process.env["LINK_ORIGIN"] = "https://members.example"
+    const html = await docsEndpoint.fetch(new Request("https://alias.example/")).text()
+    assert.match(html, /id="member-url">https:\/\/members\.example\/api\/linked</)
+    assert.match(html, /href="https:\/\/members\.example\/api\/disconnect"/)
+    assert.doesNotMatch(html, /alias\.example\/api\/(linked|disconnect)/)
+    const docs = await docsEndpoint.fetch(new Request("https://alias.example/docs?format=json")).json()
+    assert.equal(docs.endpoint, "https://members.example/api/linked")
+    assert.equal(docs.privateHermes.endpoint, "https://alias.example/api/mcp")
+    assert.match(docs.setup.members.join(" "), /members\.example\/api\/disconnect/)
+
+    process.env["LINK_ORIGIN"] = "https://invalid.example/secret"
+    const fallback = await docsEndpoint.fetch(new Request("https://alias.example/")).text()
+    assert.doesNotMatch(fallback, /invalid\.example/)
+    assert.match(fallback, /id="member-url">https:\/\/alias\.example\/api\/linked</)
+  })
+
   it("shows the member URL and illustrates each write only after explicit confirmation", async () => {
     const html = await docsEndpoint.fetch(new Request("https://gym.example/")).text()
     assert.match(html, /id="member-url">https:\/\/gym\.example\/api\/linked</)
+    assert.match(html, /integración no oficial.*?clave de Gimnasys.*?Nunca la envíes por chat.*?id="member-url"/s)
+    assert.match(html, /<\/button>\s*<span id="copy-status" class="sr-only" role="status">/)
     assert.match(html, /src="\/landing\.js"/)
     assert.match(html, /href="\/landing\.css"/)
     const chats = new Map(Array.from(html.matchAll(/<ol id="(demo-\w+)".*?>(.*?)<\/ol>/gs),

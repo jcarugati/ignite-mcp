@@ -64,7 +64,7 @@ const conversations = examples.map((example, index) => `
 const scenarios = examples.map((example, index) => `
   <button aria-controls="demo-${example.write}" aria-pressed="${index === 0}">${example.icon}${example.label}</button>`).join("")
 
-export const landing = (safeOrigin: string, repository: string) => `
+export const landing = (safeMemberOrigin: string, repository: string) => `
   <div class="cover">
     <header class="wrap masthead">
       <a class="brand" href="#"><img src="/flame.webp" alt=""><span>Ignite <em>MCP</em></span></a>
@@ -103,13 +103,14 @@ export const landing = (safeOrigin: string, repository: string) => `
   <section class="wrap connect" id="conectar">
     <h2>Cómo conectar</h2>
     <ol>
-      <li><strong>Agregá Ignite MCP</strong>Usá esta URL en un cliente compatible con MCP y OAuth.</li>
+      <li><strong>Agregá Ignite MCP</strong>Usá la URL de esta integración no oficial en un cliente compatible con MCP y OAuth.</li>
       <li><strong>Vinculá tu cuenta</strong>Ingresá tu clave de Gimnasys solo si confiás en el operador que la recibe. Nunca la envíes por chat.</li>
       <li><strong>Pedí tu primer turno</strong>Probá con “¿Qué horarios hay mañana?”. Confirmá cada reserva, cancelación o ingreso.</li>
     </ol>
     <div class="endpoint">
-      <code id="member-url">${safeOrigin}/api/linked</code>
-      <button hidden id="copy">${icon("M8 10q0-2 2-2h10q2 0 2 2v10q0 2-2 2H10q-2 0-2-2ZM16 5V4q0-2-2-2H4Q2 2 2 4v10q0 2 2 2h1")}<span role="status">Copiar URL</span></button>
+      <code id="member-url">${safeMemberOrigin}/api/linked</code>
+      <button hidden id="copy">${icon("M8 10q0-2 2-2h10q2 0 2 2v10q0 2-2 2H10q-2 0-2-2ZM16 5V4q0-2-2-2H4Q2 2 2 4v10q0 2 2 2h1")}<span>Copiar URL</span></button>
+      <span id="copy-status" class="sr-only" role="status"></span>
     </div>
-    <a href="/api/disconnect">Desvincular mi cuenta ${externalIcon}</a>
+    <a href="${safeMemberOrigin}/api/disconnect">Desvincular mi cuenta ${externalIcon}</a>
   </section>`

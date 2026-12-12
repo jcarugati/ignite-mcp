@@ -142,7 +142,7 @@ Configure your MCP client to spawn `node /path/to/ignite-mcp/dist/index.js` over
 The repository includes a stateless Streamable HTTP endpoint at `api/mcp.ts` for hosting on Vercel Functions (Node.js runtime) while keeping the local stdio entrypoint (`dist/index.js`) working.
 
 - **Private legacy URL — `/api/mcp`** serves only the operator account behind `MCP_AUTH_TOKEN`. Keep this token private. Do not give it to members. The shared handler never reads these settings. For a member-only deployment omit all private variables and leave this path disabled.
-- **Public docs endpoints**: `GET /` and `GET /docs` serve a Spanish introduction, an animated chat demo and the setup reference. The demo illustrates booking, cancellation and check-in with sample data. It never contacts the gym and does not require a messaging account. The page assets live in `public/`. Use `Accept: application/json` or `?format=json` for the machine-readable docs. `GET /openapi.json` serves [`docs/openapi.json`](docs/openapi.json).
+- **Public docs endpoints**: `GET /` and `GET /docs` serve a Spanish introduction, an animated chat demo and the setup reference. The demo illustrates booking, cancellation and check-in with sample data. It never contacts the gym and does not require a messaging account. The page assets live in `public/`. Use `Accept: application/json` or `?format=json` for the machine-readable docs. Both formats use a valid `LINK_ORIGIN` for member links, even on deployment aliases. `GET /openapi.json` serves [`docs/openapi.json`](docs/openapi.json).
 
 1. **Import the repository** in Vercel (Node.js 24+/26 runtime; `vercel.json` runs `npm run typecheck && npm run build`).
 2. **Set sensitive environment variables** only for the private deployment:

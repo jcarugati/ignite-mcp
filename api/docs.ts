@@ -228,12 +228,12 @@ const HTTP_CLIENT_CONFIG_HTML = escapeHtml(JSON.stringify(HTTP_CLIENT_CONFIG, nu
 const STDIO_CLIENT_CONFIG_HTML = escapeHtml(JSON.stringify(STDIO_CLIENT_CONFIG, null, 2))
 const SMOKE_TEST_CURL_HTML = escapeHtml(SMOKE_TEST_CURL)
 
-const buildDocsJson = (origin: string) => ({
+const buildDocsJson = (origin: string, memberOrigin: string) => ({
   name: "ignite-mcp",
   version: "0.1.0",
   description: "MCP server for the Ignite Barbell student panel on Gimnasys.",
   transport: "streamable-http",
-  endpoint: `${origin}/api/linked`,
+  endpoint: `${memberOrigin}/api/linked`,
   auth: { type: "oauth2", grant: "authorization_code", pkce: "S256", scope: "ignite", expiresIn: 3600 },
   privateHermes: {
     endpoint: `${origin}/api/mcp`,
@@ -252,7 +252,7 @@ const buildDocsJson = (origin: string) => ({
   },
   envVars: ENV_VARS,
   setup: {
-    members: memberSteps(origin),
+    members: memberSteps(memberOrigin),
     operator: operatorSteps,
     localCli: LOCAL_CLI,
     vercelRemoteHttp: {
@@ -296,10 +296,11 @@ const buildDocsJson = (origin: string) => ({
   }
 })
 
-const buildDocsHtml = (origin: string): string => {
+const buildDocsHtml = (origin: string, memberOrigin: string): string => {
   const mcpUrl = `${origin}/api/mcp`
   const safeMcpUrl = escapeHtml(mcpUrl)
   const safeOrigin = escapeHtml(origin)
+  const safeMemberOrigin = escapeHtml(memberOrigin)
   const toolRows = memberTools.map((tool) => {
     const badge = tool.mutates
       ? '<span class="badge write">Write</span>'
@@ -338,7 +339,7 @@ const buildDocsHtml = (origin: string): string => {
 </head>
 <body>
   <main>
-    ${landing(safeOrigin, REPO_URL)}
+    ${landing(safeMemberOrigin, REPO_URL)}
     <section id="docs" class="wrap docs" lang="en">
       <header>
         <h2 lang="es">Documentación</h2>
@@ -348,9 +349,9 @@ const buildDocsHtml = (origin: string): string => {
 
     <details id="members">
     <summary>Connect your own account</summary>
-    <div class="box"><strong>Member URL</strong> <code>${safeOrigin}/api/linked</code></div>
-    <ol>${memberSteps(origin).map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
-    <a href="${safeOrigin}/api/disconnect">Disconnect my account</a>
+    <div class="box"><strong>Member URL</strong> <code>${safeMemberOrigin}/api/linked</code></div>
+    <ol>${memberSteps(memberOrigin).map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
+    <a href="${safeMemberOrigin}/api/disconnect">Disconnect my account</a>
     </details>
 
     <details id="tools">
@@ -562,8 +563,11 @@ export const handleDocsRequest = (request: Request): Response => {
     })
   }
 
+  // The hosted member routes only accept the exact OAuth issuer, even on deployment aliases.
+  const issuer = process.env["LINK_ORIGIN"]
+  const memberOrigin = issuer?.startsWith("https://") && URL.parse(issuer)?.origin === issuer ? issuer : url.origin
   if (wantsJson(request, url)) {
-    const body = request.method === "HEAD" ? null : JSON.stringify(buildDocsJson(url.origin), null, 2)
+    const body = request.method === "HEAD" ? null : JSON.stringify(buildDocsJson(url.origin, memberOrigin), null, 2)
     return new Response(body, {
       status: 200,
       headers: {
@@ -574,7 +578,7 @@ export const handleDocsRequest = (request: Request): Response => {
     })
   }
 
-  const body = request.method === "HEAD" ? null : buildDocsHtml(url.origin)
+  const body = request.method === "HEAD" ? null : buildDocsHtml(url.origin, memberOrigin)
   return new Response(body, {
     status: 200,
     headers: {

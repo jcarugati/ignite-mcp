@@ -13,6 +13,7 @@
 }
 * { box-sizing: border-box }
 body { margin: 0; color: var(--paper); background: #080808; font: 1rem/1.5 Arial, sans-serif }
+main { container-type: inline-size }
 a { color: inherit; text-underline-offset: .2em }
 a:hover, button:hover, summary:hover { color: var(--orange) }
 button { cursor: pointer; font: inherit; color: inherit; background: none; border: 0; padding: 0 }
@@ -26,13 +27,15 @@ code { font-family: var(--mono) }
 /* Presentation */
 .cover { background: #000 url("/barbell.webp") center top / auto 109% no-repeat }
 .masthead, .masthead nav, .brand, .github, .hero, .actions, .actions a { display: flex; align-items: center }
+.masthead nav, .actions, .demo header, .scenarios { flex-wrap: wrap }
 .masthead {
   gap: 1.8em;
   min-height: 4em;
   font-size: clamp(1rem, 1.28vw, 1.25rem);
   border-bottom: var(--line);
 }
-.masthead a { text-decoration: none; text-shadow: 0 1px 4px #000, 0 0 12px #000 }
+.masthead a { text-decoration: none }
+.masthead a, .intro p { text-shadow: 0 1px 4px #000, 0 0 12px #000 }
 .brand { margin-right: auto; gap: .32em; font: 400 2.15em/1 Anton, Impact, sans-serif; text-transform: uppercase }
 .brand img { width: 1.19em }
 .brand span { transform: skew(-14deg) scaleX(1.19); transform-origin: left }
@@ -108,6 +111,7 @@ h1 em { display: block; word-spacing: .07em }
 
 .messages {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   background: linear-gradient(#0a0c0d80, #0a0c0d80), url("/chat.webp") center / cover;
   padding: .95em 1.15em 1.45em;
   border-block: 1px solid #ffffff14;
@@ -126,6 +130,7 @@ h1 em { display: block; word-spacing: .07em }
   gap: .65em;
 }
 .messages ol[aria-hidden="true"] { visibility: hidden }
+.messages.pending li { opacity: 0 }
 .bubble {
   position: relative;
   max-width: 78%;
@@ -155,6 +160,8 @@ h1 em { display: block; word-spacing: .07em }
 .time svg { color: #38d8ff; width: 1.4em; height: 1.4em; stroke-width: 2.5 }
 .tool {
   display: flex;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   gap: .75em;
   align-items: center;
   align-self: center;
@@ -165,12 +172,12 @@ h1 em { display: block; word-spacing: .07em }
   padding: .4em 1em;
 }
 .tool > svg { color: var(--orange); height: 1.15em }
-.check { display: inline-grid; place-items: center; background: #43be48; color: #0b200e; border-radius: 50%; width: 1.1em; height: 1.1em }
+.check { display: inline-grid; flex: none; place-items: center; background: #43be48; color: #0b200e; border-radius: 50%; width: 1.1em; height: 1.1em }
 .check svg { stroke-width: 3; width: 85%; height: 85% }
 .result { font-size: .92em; max-width: 93%; padding: .7em 1em }
 .result strong { display: flex; align-items: center; gap: .45em; font-size: 1.12em; margin-bottom: .3em }
 .result .check { font-size: 1.16em; color: white }
-.scenarios { display: flex; padding: .35em .78em .5em }
+.scenarios { display: flex; column-gap: .4em; padding: .35em .78em .5em }
 .scenarios button {
   flex: 1;
   position: relative;
@@ -191,7 +198,7 @@ h1 em { display: block; word-spacing: .07em }
 
 /* Connection and reference */
 .connect, .docs { padding-block: 1.6em 2em; border-top: var(--line); font-size: clamp(1rem, 1.45vw, 1.375rem) }
-.connect h2, .docs header h2 { font-size: 1.95em; letter-spacing: .01em }
+.connect h2, .docs header h2 { font-size: min(1.95em, 14vw); letter-spacing: .01em }
 .connect ol {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -271,7 +278,7 @@ th, td:first-child, .badge { white-space: nowrap }
 .read { color: #72d798 }
 .write { color: #ffa279 }
 
-@media (max-width: 62rem) {
+@container (max-width: 62rem) {
   .masthead, .masthead nav { gap: 1.1em }
   .github { padding-left: 1em }
   .intro { font-size: 1rem }
@@ -279,7 +286,7 @@ th, td:first-child, .badge { white-space: nowrap }
   .connect li { padding-left: 2.6em }
   .connect li::before { font-size: 1.7em }
 }
-@media (max-width: 51rem) {
+@container (max-width: 51rem) {
   .wrap { width: 92% }
   .cover { background-size: auto max(30.75rem, 109vw); background-position: 16% top }
   .masthead { flex-wrap: wrap; gap: 0; padding-top: .45rem; font-size: clamp(.85rem, 3.6vw, 1rem) }
@@ -303,11 +310,11 @@ th, td:first-child, .badge { white-space: nowrap }
   .connect li::before { font-size: 2em }
   .docs header h2 { width: 100% }
 }
-@media (max-width: 38rem) {
+@container (max-width: 38rem) {
   .endpoint { flex-direction: column; align-items: start; padding: 1em 1em 0 }
   #copy { border-top: 1px solid #ffffff25; width: 100%; justify-content: center }
 }
-@media (max-width: 23rem) {
+@container (max-width: 23rem) {
   .masthead { font-size: max(.75rem, 3.5vw) }
   .cover { background-position: 21% top }
   .actions { gap: .8em; font-size: .88em }
