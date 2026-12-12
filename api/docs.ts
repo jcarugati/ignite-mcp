@@ -1,4 +1,5 @@
 import { CLI_HELP } from "../src/cli-help.ts"
+import { externalIcon, landing } from "../src/landing.ts"
 import openapi from "../docs/openapi.json" with { type: "json" }
 
 const REPO_URL = "https://github.com/jcarugati/ignite-mcp"
@@ -324,79 +325,66 @@ const buildDocsHtml = (origin: string): string => {
   }).join("\n")
 
   return `<!doctype html>
-<html lang="en">
+<html lang="es-AR">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Ignite MCP — Setup &amp; Docs</title>
-  <style>
-    :root { color-scheme: light dark; --bg: #fff; --fg: #111; --muted: #555; --border: #e2e2e2; --card: #f7f7f8; --code: #f0f0f2; --link: #1a66d6; --warn-bg: #fff8eb; --warn-border: #e5a93c; }
-    @media (prefers-color-scheme: dark) {
-      :root { --bg: #0d0f12; --fg: #eef0f2; --muted: #9aa0a6; --border: #262a31; --card: #15181e; --code: #1d2129; --link: #7cb3ff; --warn-bg: #261e12; --warn-border: #c98b2b; }
-    }
-    * { box-sizing: border-box; }
-    body { margin: 0; padding: 2rem 1.25rem 4rem; background: var(--bg); color: var(--fg); font: 15px/1.6 system-ui, -apple-system, sans-serif; }
-    a { color: var(--link); }
-    main { max-width: 900px; margin: 0 auto; }
-    h1 { margin: 0 0 0.25rem; font-size: 1.75rem; }
-    h2 { margin: 2.25rem 0 0.75rem; font-size: 1.2rem; border-bottom: 1px solid var(--border); padding-bottom: 0.35rem; }
-    h3 { margin: 1.4rem 0 0.5rem; font-size: 1.02rem; }
-    p, li { color: var(--fg); overflow-wrap: anywhere; }
-    ol, ul { padding-left: 1.35rem; margin: 0.5rem 0 0.9rem; }
-    li { margin: 0.35rem 0; }
-    .subtitle { color: var(--muted); margin: 0 0 1.25rem; }
-    .links { display: flex; flex-wrap: wrap; gap: 0.55rem; margin-bottom: 1.5rem; font-size: 0.9rem; }
-    .links a { color: inherit; text-decoration: none; padding: 0.28rem 0.65rem; border: 1px solid var(--border); border-radius: 6px; background: var(--card); }
-    .links a:hover { border-color: var(--muted); }
-    .box { padding: 0.95rem 1.05rem; border: 1px solid var(--border); border-radius: 8px; background: var(--card); margin: 0.75rem 0; }
-    .warn { padding: 0.95rem 1.05rem; border: 1px solid var(--warn-border); border-left-width: 4px; border-radius: 8px; background: var(--warn-bg); margin: 0.85rem 0; }
-    code { font: 0.88em/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code); padding: 0.12rem 0.35rem; border-radius: 4px; overflow-wrap: anywhere; }
-    pre { margin: 0.65rem 0 0.9rem; padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: 8px; background: var(--card); overflow-x: auto; max-width: 100%; }
-    pre code { background: none; padding: 0; overflow-wrap: normal; white-space: pre; }
-    .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 0.5rem 0; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; min-width: 560px; }
-    th, td { text-align: left; padding: 0.55rem 0.65rem; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { color: var(--muted); font-weight: 600; white-space: nowrap; }
-    td code { overflow-wrap: normal; }
-    .badge { display: inline-block; font-size: 0.75rem; font-weight: 600; padding: 0.1rem 0.45rem; border-radius: 999px; white-space: nowrap; }
-    .badge.read { background: #1e7e3422; color: #28a745; }
-    .badge.write { background: #dc354522; color: #e55353; }
-    @media (max-width: 640px) {
-      body { padding: 1.25rem 0.9rem 3rem; font-size: 14.5px; }
-      h1 { font-size: 1.45rem; }
-      h2 { font-size: 1.1rem; }
-    }
-  </style>
+  <title>Ignite MCP — Tu gimnasio, en un chat</title>
+  <meta name="description" content="Conectá tu agente de IA con Ignite Barbell para consultar horarios, reservar clases y registrar tu ingreso.">
+  <link rel="icon" href="/flame.webp">
+  <link rel="preload" href="/anton-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/landing.css">
+  <script src="/landing.js" defer></script>
 </head>
 <body>
   <main>
-    <h1>Ignite MCP</h1>
-    <p class="subtitle">MCP server (Streamable HTTP &amp; stdio) for the Ignite Barbell student panel on Gimnasys.</p>
+    ${landing(safeOrigin, REPO_URL)}
+    <section id="docs" class="wrap docs" lang="en">
+      <header>
+        <h2 lang="es">Documentación</h2>
+        <a href="${safeOrigin}/docs?format=json">JSON docs ${externalIcon}</a>
+        <a href="${safeOrigin}/openapi.json">OpenAPI v${escapeHtml(openapi.info.version)} ${externalIcon}</a>
+      </header>
 
-    <div class="links">
-      <a href="#members">Connect your account</a>
-      <a href="#operator">Operator setup</a>
+    <details id="members">
+    <summary>Connect your own account</summary>
+    <div class="box"><strong>Member URL</strong> <code>${safeOrigin}/api/linked</code></div>
+    <ol>${memberSteps(origin).map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
+    <a href="${safeOrigin}/api/disconnect">Disconnect my account</a>
+    </details>
+
+    <details id="tools">
+    <summary>Member tools (${TOOLS.length})</summary>
+    <p>Member inputs are shown below. Private MCP omits confirm and accepts an optional check-in code or its private default.</p>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Member tools">
+      <table>
+        <thead>
+          <tr><th>Tool</th><th>Mode</th><th>Upstream route</th><th>Input</th><th>Description</th></tr>
+        </thead>
+        <tbody>
+          ${toolRows}
+        </tbody>
+      </table>
+    </div>
+    <p class="subtitle" style="margin-top:0.75rem">Booking dates/times have no timezone (interpret as <code>America/Argentina/Buenos_Aires</code>); notification timestamps are UTC. Booking write tools confirm state via <code>GET /api/mis-turnos</code>; <code>check_in</code> parses the <code>.g-ingreso</code> card without logging or echoing the code. Write tools never auto-retry on timeout or ambiguous responses.</p>
+    </details>
+
+    <details id="operator">
+    <summary>Operator setup for members</summary>
+    <ol>${operatorSteps.map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
+    <a href="${REPO_URL}/blob/HEAD/docs/links.sql">Database schema</a> ·
+    <a href="https://developers.openai.com/plugins/build/auth">ChatGPT authentication</a>
+    </details>
+
+    <details>
+    <summary>Private Hermes and local alternatives</summary>
+    <nav class="links" aria-label="Setup paths">
       <a href="#setup-vercel">Private Hermes</a>
       <a href="#setup-stdio">Run locally (stdio)</a>
       <a href="#setup-cli">Local CLI</a>
       <a href="#env-vars">Environment variables</a>
-      <a href="#tools">Tools (${TOOLS.length})</a>
       <a href="#security">Security</a>
-      <a href="${safeOrigin}/docs?format=json">JSON docs</a>
-      <a href="${safeOrigin}/openapi.json">OpenAPI v${escapeHtml(openapi.info.version)}</a>
-      <a href="${REPO_URL}">GitHub repo</a>
-    </div>
-
-    <h2 id="members">Connect your own account</h2>
-    <div class="box"><strong>Member URL</strong> <code>${safeOrigin}/api/linked</code></div>
-    <ol>${memberSteps(origin).map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
-    <a href="${safeOrigin}/api/disconnect">Disconnect my account</a>
-
-    <h2 id="operator">Operator setup for members</h2>
-    <ol>${operatorSteps.map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
-    <a href="${REPO_URL}/blob/HEAD/docs/links.sql">Database schema</a> ·
-    <a href="https://developers.openai.com/plugins/build/auth">ChatGPT authentication</a>
-    <h2>Private Hermes and local alternatives</h2>
+    </nav>
     <div class="box">
       <p style="margin:0 0 0.5rem"><strong>MCP Endpoint:</strong> <code>POST ${safeMcpUrl}</code></p>
       <p style="margin:0"><strong>Auth:</strong> Single-user static Bearer token (<code>Authorization: Bearer &lt;MCP_AUTH_TOKEN&gt;</code>). Private operator account only. Never share this token with members. Fails closed with <code>500</code> if <code>MCP_AUTH_TOKEN</code> is unset; otherwise unauthenticated requests (including opening <code>/api/mcp</code> in a browser) return <code>401</code> and authenticated non-<code>POST</code> requests return <code>405</code>.</p>
@@ -479,9 +467,11 @@ npm run build</code></pre>
     </ol>
     <div class="warn"><strong>Write safety.</strong> ${escapeHtml(LOCAL_CLI.writes)}</div>
     <pre><code>${escapeHtml(CLI_HELP)}</code></pre>
+    </details>
 
-    <h2 id="env-vars">Private and local environment variables</h2>
-    <div class="table-wrap">
+    <details id="env-vars">
+    <summary>Private and local environment variables</summary>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Environment variables">
       <table>
         <thead>
           <tr><th>Variable</th><th>Required</th><th>Sensitivity</th><th>Purpose</th></tr>
@@ -491,22 +481,10 @@ npm run build</code></pre>
         </tbody>
       </table>
     </div>
+    </details>
 
-    <h2 id="tools">Member tools (${TOOLS.length})</h2>
-    <p>Member inputs are shown below. Private MCP omits confirm and accepts an optional check-in code or its private default.</p>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr><th>Tool</th><th>Mode</th><th>Upstream route</th><th>Input</th><th>Description</th></tr>
-        </thead>
-        <tbody>
-          ${toolRows}
-        </tbody>
-      </table>
-    </div>
-    <p class="subtitle" style="margin-top:0.75rem">Booking dates/times have no timezone (interpret as <code>America/Argentina/Buenos_Aires</code>); notification timestamps are UTC. Booking write tools confirm state via <code>GET /api/mis-turnos</code>; <code>check_in</code> parses the <code>.g-ingreso</code> card without logging or echoing the code. Write tools never auto-retry on timeout or ambiguous responses.</p>
-
-    <h2 id="security">Security &amp; Write Safety</h2>
+    <details id="security">
+    <summary>Security &amp; Write Safety</summary>
     <div class="warn">
       <ul style="margin:0">
         <li><strong>Protect secrets:</strong> never paste or commit Ignite passwords, <code>gs_ignite</code> session cookies, <code>MCP_AUTH_TOKEN</code>, or real gym entrance QR check-in codes in git, plaintext configs, chat messages, or logs.</li>
@@ -514,6 +492,8 @@ npm run build</code></pre>
         <li><strong>Destructive write tools:</strong> <code>book_slot</code>, <code>cancel_booking</code>, and <code>check_in</code> mutate real gym bookings or attendance (<code>readOnlyHint: false</code>, <code>destructiveHint: true</code>). Only invoke them when explicitly requested by the user, and never run them against live <code>gimnasys.com</code> in automated tests.</li>
       </ul>
     </div>
+    </details>
+    </section>
   </main>
 </body>
 </html>`

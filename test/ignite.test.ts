@@ -1889,6 +1889,30 @@ describe("Vercel Streamable HTTP handler (api/mcp.ts)", () => {
 })
 
 describe("Public docs endpoint (api/docs.ts)", () => {
+  it("shows the member URL and illustrates each write only after explicit confirmation", async () => {
+    const html = await docsEndpoint.fetch(new Request("https://gym.example/")).text()
+    assert.match(html, /id="member-url">https:\/\/gym\.example\/api\/linked</)
+    assert.match(html, /src="\/landing\.js"/)
+    assert.match(html, /href="\/landing\.css"/)
+    const chats = new Map(Array.from(html.matchAll(/<ol id="(demo-\w+)".*?>(.*?)<\/ol>/gs),
+      ([, id, body]) => [id, body] as const))
+    assert.equal(chats.size, 3)
+    for (const [action, steps] of [
+      ["book_slot", ["list_schedule", "Sí, reservame a las 18.", "book_slot", "Reserva confirmada"]],
+      ["cancel_booking", ["list_my_bookings", "Sí, cancelá el de las 18.", "cancel_booking", "Reserva cancelada"]],
+      ["check_in", ["Sí, registrá mi ingreso.", "check_in", "Ingreso registrado"]]
+    ] as const) {
+      const chat = chats.get(`demo-${action}`)
+      assert.ok(chat && html.includes(`aria-controls="demo-${action}"`))
+      let position = -1
+      for (const step of steps) {
+        const next = chat.indexOf(step)
+        assert.ok(next > position, `missing or out-of-order step in ${action}: ${step}`)
+        position = next
+      }
+    }
+  })
+
   it("serves clear HTML docs at / and /docs with all tools, links, and E2E setup guide", async () => {
     for (const url of ["https://ignite-mcp.vercel.app/", "https://ignite-mcp.vercel.app/docs"]) {
       const res = docsEndpoint.fetch(

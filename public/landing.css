@@ -1,0 +1,317 @@
+@font-face {
+  font-family: Anton;
+  src: url("/anton-latin.woff2") format("woff2");
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  --orange: #ff5b20;
+  --line: 1px solid #ffffff50;
+  --paper: #faf8f5;
+  --panel: #171819;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+* { box-sizing: border-box }
+body { margin: 0; color: var(--paper); background: #080808; font: 1rem/1.5 Arial, sans-serif }
+a { color: inherit; text-underline-offset: .2em }
+a:hover, button:hover, summary:hover { color: var(--orange) }
+button { cursor: pointer; font: inherit; color: inherit; background: none; border: 0; padding: 0 }
+:focus-visible { outline: 3px solid var(--orange); outline-offset: 3px }
+[hidden] { display: none !important }
+svg { width: 1em; height: 1em; flex: none; vertical-align: middle }
+code { font-family: var(--mono) }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.wrap { width: 94.5%; max-width: 96rem; padding-inline: 1%; margin-inline: auto }
+
+/* Presentation */
+.cover { background: #000 url("/barbell.webp") center top / auto 109% no-repeat }
+.masthead, .masthead nav, .brand, .github, .hero, .actions, .actions a { display: flex; align-items: center }
+.masthead {
+  gap: 1.8em;
+  min-height: 4em;
+  font-size: clamp(1rem, 1.28vw, 1.25rem);
+  border-bottom: var(--line);
+}
+.masthead a { text-decoration: none; text-shadow: 0 1px 4px #000, 0 0 12px #000 }
+.brand { margin-right: auto; gap: .32em; font: 400 2.15em/1 Anton, Impact, sans-serif; text-transform: uppercase }
+.brand img { width: 1.19em }
+.brand span { transform: skew(-14deg) scaleX(1.19); transform-origin: left }
+em { font-style: normal; color: var(--orange) }
+.masthead nav { gap: 1.7em }
+.github { gap: .32em; padding-left: 1.8em; border-left: var(--line) }
+.github svg:first-child { width: 1.23em; height: 1.23em; margin-right: .15em }
+.hero {
+  justify-content: space-between;
+  min-height: min(54.4vw, 56rem);
+  padding-block: min(3.2vw, 3.5rem) min(7.6vw, 7.5rem);
+}
+.intro { font-size: clamp(1.1rem, 1.68vw, 1.75rem); padding-bottom: 1.5em }
+h1, .wrap > h2, .docs header h2 {
+  font: 400 1.8em/1.1 Anton, Impact, sans-serif;
+  text-transform: uppercase;
+  margin: 0;
+}
+h1 {
+  font-size: min(7.9vw, 8rem);
+  line-height: 1.02;
+  letter-spacing: -.012em;
+  transform: skew(-9deg);
+  transform-origin: 0 65%;
+  word-spacing: .035em;
+}
+h1 em { display: block; word-spacing: .07em }
+.intro p { max-width: 18em; margin: 1em 0 1.55em; color: #eee; line-height: 1.32; text-wrap: balance }
+.actions { gap: 1.8em; font-size: .9em }
+.actions a { gap: .6em; min-height: 44px }
+.actions a:not(.primary) { filter: drop-shadow(0 1px 3px #000) }
+.actions svg { width: 1.35em; height: 1.35em }
+.primary {
+  background: var(--orange);
+  font-weight: 700;
+  letter-spacing: -.025em;
+  text-decoration: none;
+  color: #0a0908;
+  border-radius: .55em;
+  padding: .61em 1.15em;
+}
+.primary:hover { color: #000; background: #ff773e }
+
+/* Chat */
+.demo {
+  width: clamp(24rem, 35.55vw, 34.125rem);
+  font-size: clamp(1rem, 1.37vw, 1.3125rem);
+  background: var(--panel);
+  border: 1px solid #ffffff70;
+  border-radius: 1.35em;
+  overflow: hidden;
+  box-shadow: 0 .9em 3em #0009;
+  line-height: 1.25;
+}
+.demo header { display: flex; align-items: center; gap: .95em; padding: .65em 1.1em }
+.demo header img { width: 2.65em; padding: .45em; border-radius: 50%; background: #030405 }
+.demo header strong { font-size: 1.15em }
+.online { display: block; font-size: .82em; color: #ddd }
+.online::before {
+  content: "";
+  display: inline-block;
+  background: #51c544;
+  width: .62em;
+  height: .62em;
+  border-radius: 50%;
+  margin-right: .4em;
+}
+.demo-label { margin-left: auto; font: .86em var(--mono); text-transform: uppercase; color: #eee }
+#replay { width: max(2.25em, 40px); aspect-ratio: 1; border: var(--line); border-radius: .55em }
+#replay:hover { border-color: currentColor }
+#replay svg { width: 1.25em; height: 1.25em }
+@media (prefers-reduced-motion: reduce) { #replay { display: none } }
+
+.messages {
+  display: grid;
+  background: linear-gradient(#0a0c0d80, #0a0c0d80), url("/chat.webp") center / cover;
+  padding: .95em 1.15em 1.45em;
+  border-block: 1px solid #ffffff14;
+}
+/* Size the demo to its longest conversation so the controls never shift. */
+.messages ol {
+  grid-area: 1 / 1;
+  min-height: 20.5em;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: start;
+  gap: .65em;
+}
+.messages ol[aria-hidden="true"] { visibility: hidden }
+.bubble {
+  position: relative;
+  max-width: 78%;
+  border-radius: .85em .85em .85em 0;
+  background: #25292b;
+  padding: .47em .75em;
+  letter-spacing: -.018em;
+  overflow-wrap: anywhere;
+}
+.bubble::before {
+  content: "";
+  position: absolute;
+  left: -.45em;
+  bottom: 0;
+  border: .25em solid transparent;
+  border-bottom-color: #25292b;
+  border-right-color: #25292b;
+}
+.sent {
+  align-self: end;
+  max-width: min(85%, 15.25em);
+  border-radius: .85em .85em 0 .85em;
+  background: #104e36;
+}
+.sent::before { left: auto; right: -.45em; border-color: transparent transparent #104e36 #104e36 }
+.time { float: right; font-size: max(.71em, .75rem); margin: .48em 0 -.15em .65em; color: #d1dbd9; letter-spacing: 0 }
+.time svg { color: #38d8ff; width: 1.4em; height: 1.4em; stroke-width: 2.5 }
+.tool {
+  display: flex;
+  gap: .75em;
+  align-items: center;
+  align-self: center;
+  font-size: max(.8em, .8rem);
+  background: #101112;
+  border: 1px solid #ffffff2b;
+  border-radius: 2em;
+  padding: .4em 1em;
+}
+.tool > svg { color: var(--orange); height: 1.15em }
+.check { display: inline-grid; place-items: center; background: #43be48; color: #0b200e; border-radius: 50%; width: 1.1em; height: 1.1em }
+.check svg { stroke-width: 3; width: 85%; height: 85% }
+.result { font-size: .92em; max-width: 93%; padding: .7em 1em }
+.result strong { display: flex; align-items: center; gap: .45em; font-size: 1.12em; margin-bottom: .3em }
+.result .check { font-size: 1.16em; color: white }
+.scenarios { display: flex; padding: .35em .78em .5em }
+.scenarios button {
+  flex: 1;
+  position: relative;
+  font-size: .92em;
+  padding-block: .5em .75em;
+  border-radius: .4em;
+}
+.scenarios svg { display: block; width: 1.45em; height: 1.45em; margin: 0 auto .27em }
+.scenarios [aria-pressed="true"] { color: var(--orange) }
+.scenarios [aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 6% 0;
+  height: .2em;
+  border-radius: 1em;
+  background: currentColor;
+}
+
+/* Connection and reference */
+.connect, .docs { padding-block: 1.6em 2em; border-top: var(--line); font-size: clamp(1rem, 1.45vw, 1.375rem) }
+.connect h2, .docs header h2 { font-size: 1.95em; letter-spacing: .01em }
+.connect ol {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2em;
+  list-style: none;
+  margin: 1.7em 0;
+  padding: 0;
+  color: #d5d5d5;
+  line-height: 1.35;
+}
+.connect li { position: relative; padding-left: 3.4em; counter-increment: step }
+.connect li::before {
+  content: counter(step, decimal-leading-zero);
+  position: absolute;
+  left: 0;
+  font: 400 2.25em/1.1 Anton, Impact, sans-serif;
+  transform: skew(-10deg);
+  color: var(--orange);
+}
+.connect strong { display: block; margin-bottom: .28em; color: var(--paper); font-size: 1.37em; letter-spacing: -.03em }
+.endpoint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .6em;
+  padding: .28em 1.1em;
+  border: var(--line);
+  border-radius: .6em;
+  margin-bottom: .85em;
+  background: var(--panel);
+}
+.endpoint code { user-select: all; overflow-wrap: anywhere }
+#copy { display: inline-flex; gap: .65em; align-items: center; flex: none; min-height: 44px }
+#copy svg { width: 1.22em; height: 1.22em }
+.docs header, .links { display: flex; align-items: center; flex-wrap: wrap; gap: .85em 1.65em; margin-bottom: 1em }
+.docs header h2 { margin-right: auto }
+.docs details { border-bottom: var(--line); font-size: 1rem; overflow-wrap: anywhere; color: #dadada }
+.docs summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: .7em 0;
+  gap: .7em;
+  font-size: clamp(1.1rem, 1.65vw, 1.6rem);
+  line-height: 1.25;
+  font-weight: bold;
+  cursor: pointer;
+  color: var(--paper);
+}
+.docs summary::-webkit-details-marker { display: none }
+.docs summary::after {
+  content: "";
+  height: .48em;
+  width: .48em;
+  flex: none;
+  margin: 0 .35em .16em;
+  border: solid currentColor;
+  border-width: 0 .12em .12em 0;
+  transform: rotate(45deg);
+}
+.docs details[open] { padding-bottom: 1.65em }
+.docs details[open] summary, .docs summary:hover { color: var(--orange) }
+.docs details[open] summary::after { transform: rotate(225deg); margin-top: .4em }
+.docs details > :is(p, ol, .box, .warn) { max-width: 90ch }
+.docs :is(ol, ul) { padding-left: 1.35em }
+.docs li { margin: .55em 0 }
+.docs strong, .docs h3, .docs th { color: var(--paper) }
+.docs code { font-size: .9em; color: #ffab82 }
+.box, .warn, pre { background: var(--panel); border-radius: .5em; padding: 1em }
+.warn { border-left: .25em solid var(--orange) }
+pre, .table-wrap { overflow-x: auto }
+pre code { color: inherit }
+table { width: 100%; border-collapse: collapse; text-align: left; min-width: 58rem; overflow-wrap: normal; font-size: .94rem }
+th, td { vertical-align: top; padding: .85em; border-bottom: 1px solid #ffffff24 }
+th, td:first-child, .badge { white-space: nowrap }
+.badge { font-weight: 600; font-size: .9em }
+.read { color: #72d798 }
+.write { color: #ffa279 }
+
+@media (max-width: 62rem) {
+  .masthead, .masthead nav { gap: 1.1em }
+  .github { padding-left: 1em }
+  .intro { font-size: 1rem }
+  .connect ol { gap: 1em }
+  .connect li { padding-left: 2.6em }
+  .connect li::before { font-size: 1.7em }
+}
+@media (max-width: 51rem) {
+  .wrap { width: 92% }
+  .cover { background-size: auto max(30.75rem, 109vw); background-position: 16% top }
+  .masthead { flex-wrap: wrap; gap: 0; padding-top: .45rem; font-size: clamp(.85rem, 3.6vw, 1rem) }
+  .masthead nav { width: 100%; order: 1; border-top: var(--line); margin-top: .45rem; justify-content: space-between; gap: .2rem }
+  .masthead nav a { padding: .66em 0 }
+  .brand { font-size: 1.65em }
+  .hero { flex-direction: column; padding-block: 0 1.6rem; align-items: start }
+  .intro { min-height: max(18.75rem, 77vw); padding-top: 5vw; font-size: clamp(.97rem, 3.6vw, 1.35rem) }
+  h1 { font-size: 12.3vw }
+  .intro p { margin: .85em 0 1.15em; max-width: min(73vw, 17em) }
+  .actions { gap: 1.25em; font-size: .95em }
+  .primary { padding-inline: .9em }
+  .demo { align-self: center; width: min(100%, 30rem); font-size: clamp(.92rem, 3.7vw, 1.13rem) }
+  .demo header { padding: .55em 1em }
+  .messages { padding: .9em 1em 1.3em }
+  .messages ol { min-height: 19em }
+  .sent { max-width: 91% }
+  .scenarios { padding-inline: .4em }
+  .connect ol { grid-template-columns: 1fr; gap: 1.45em }
+  .connect li { padding-left: 3em }
+  .connect li::before { font-size: 2em }
+  .docs header h2 { width: 100% }
+}
+@media (max-width: 38rem) {
+  .endpoint { flex-direction: column; align-items: start; padding: 1em 1em 0 }
+  #copy { border-top: 1px solid #ffffff25; width: 100%; justify-content: center }
+}
+@media (max-width: 23rem) {
+  .masthead { font-size: max(.75rem, 3.5vw) }
+  .cover { background-position: 21% top }
+  .actions { gap: .8em; font-size: .88em }
+  .primary { padding-inline: .65em }
+  .messages { padding-inline: .72em }
+  .demo header { gap: .72em }
+}
