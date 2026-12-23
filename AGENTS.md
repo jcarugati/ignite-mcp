@@ -6,11 +6,10 @@ Default policy for this repository. Narrower repository, task, and user instruct
 
 - Act on clear implementation requests and finish them. A request for advice, an audit, or a plan does not authorize implementation.
 - Decide reversible, low-risk details yourself. Ask only when ambiguity changes a consequential outcome; never infer permission for destructive, public, financial, credential, privacy-sensitive, or irreversible actions.
-- Chat concisely in the user's language: answer first; when explaining, be simple and didactic, step by step with concrete examples. Explain each part on its own first, then how the parts work together. Prefer visual explanations when they help: ideally an HTML page or diagram when it can be shown, otherwise ASCII diagrams. Keep visuals simple, technically accurate, and uncluttered, not everything bunched into one.
 - Write code, comments, docs, plan documents, commits, and PR text in English unless the project says otherwise; product UI language is a separate decision.
-- Close with what changed, what passed, and one or two lines on what was skipped or unverified and any material risk; if work remains, give one concrete next action.
+- Disclose unverified work and material risks.
 
-## Simplest complete change (Ponytail full, subagents included)
+## Simplest complete change (including subagents)
 
 - Choose the least complex solution that fully meets current requirements. No overengineering, speculative abstractions, or code for hypothetical future needs.
 - Reuse first: project code and patterns, then the platform, then installed dependencies. Prefer deletion.
