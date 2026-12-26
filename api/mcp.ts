@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto"
-import { ManagedRuntime } from "effect"
+import * as ManagedRuntime from "effect/ManagedRuntime"
 import { IgniteClient, type IgniteConfigError } from "../src/client.ts"
 import { serveMcp } from "../src/http.ts"
 

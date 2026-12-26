@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-import { Cause, Effect, Exit, RegExp as Regex } from "effect"
+import * as Cause from "effect/Cause"
+import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
+import * as Regex from "effect/RegExp"
 import { IgniteClient, type IgniteClientError, SESSION_COOKIE_NAME } from "./client.ts"
 import { CLI_HELP } from "./cli-help.ts"
 
