@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Gimnasys / Ignite Barbell • API interna de consulta",
-    "version": "0.4.0",
+    "version": "0.4.1",
     "description": "Especificación no oficial del inicio de sesión, las consultas de turnos, pagos, avisos y noticias del panel de alumnos de Ignite Barbell, más dos operaciones que cambian turnos. Verificación: 6 de diciembre de 2026. Las rutas /api/ se identificaron en el JavaScript público de Gimnasys. Los esquemas describen lo observado en el frontend y en pruebas de solo lectura. Los POST de reserva y cancelación no se ejecutaron. No incluye pagos, cambios de perfil ni funciones de administración. Se agregó la página de asistencia el 7 de diciembre de 2026; el flujo de registro no se probó."
   },
   "servers": [
@@ -31,7 +31,7 @@
   ],
   "x-source": "https://gimnasys.com/js/site.js",
   "x-session": {
-    "description": "Iniciá sesión por el formulario web documentado en /login. Las consultas requieren una sesión válida. No se verificaron el mecanismo exacto de sesión, el nombre de una posible cookie ni su duración. No se identificó un endpoint documentado que emita un token JSON o Bearer.",
+    "description": "Iniciá sesión por el formulario web documentado en /login. Las consultas requieren una sesión válida. La sesión es la cookie gs_ignite, que entrega el POST de /login. No se verificó su duración. No se identificó un endpoint documentado que emita un token JSON o Bearer.",
     "headless": "Conservar únicamente la propia sesión en un perfil local seguro. No seguir automáticamente redirects cuando se quiera detectar expiración. Si la respuesta es 302 hacia /ignite/login o termina allí, detenerse y volver a iniciar sesión. Comprobar Content-Type JSON antes de parsear. Los campos fecha y hora no traen zona; para el gimnasio interpretar en America/Argentina/Buenos_Aires."
   },
   "paths": {
@@ -65,7 +65,7 @@
         ],
         "operationId": "iniciarSesionWeb",
         "summary": "Enviar el formulario de inicio de sesión",
-        "description": "La ruta y los nombres de campos se observaron en el HTML público, sin enviar credenciales. El tipo de contenido representa el envío estándar del formulario HTML. No se capturó el POST ni se confirmaron sus códigos, encabezados o cuerpo; no debe interpretarse como un endpoint de emisión de tokens. Para consultas headless, preferí iniciar sesión por el formulario en un contexto de navegador propio y comprobar que el panel autenticado abrió antes de consultar.",
+        "description": "La ruta y los nombres de campos se observaron en el HTML público. El tipo de contenido representa el envío estándar del formulario HTML. La respuesta correcta se documenta según una prueba de solo lectura registrada en el README del proyecto. No emite tokens.",
         "security": [],
         "requestBody": {
           "required": true,
@@ -94,8 +94,11 @@
           }
         },
         "responses": {
+          "302": {
+            "description": "Login correcto: Location /ignite/dashboard y Set-Cookie gs_ignite."
+          },
           "default": {
-            "description": "Respuesta del POST no verificada. No se documentan como confirmados un token, un Set-Cookie, un código HTTP ni un esquema de error."
+            "description": "Login fallido y otros estados no verificados."
           }
         }
       }
@@ -274,7 +277,7 @@
           "Cuenta"
         ],
         "x-evidencia": {
-          "conSesion": "No se capturó una respuesta autenticada; el esquema se infiere del código de la interfaz."
+          "conSesion": "Se observó total entero y un campo adicional rechazado. El resto del esquema se infiere del código de la interfaz."
         },
         "responses": {
           "200": {
@@ -464,7 +467,7 @@
     },
     "/ingreso": {
       "summary": "Página web de ingreso / asistencia",
-      "description": "Ruta de la página de asistencia según el enlace aportado por un alumno. El enlace podría iniciar o registrar un check-in. No se abrió; sin verificar requisitos de sesión, vigencia del código, respuesta, método de escritura, ni si hay un paso de confirmación. Se documenta como navegación web, no como operación invocable.",
+      "description": "Página de asistencia. Los estados HTML (.g-ingreso) se vieron en una prueba sin código. No se probó un código real, así que el registro con GET y la vigencia del código no están verificados. Se documenta como navegación web, no como operación invocable.",
       "x-observed-navigation": {
         "urlTemplate": "/ingreso?c={codigo}",
         "queryParameter": {
@@ -472,7 +475,7 @@
           "type": "string",
           "description": "Código opaco suministrado por el gimnasio. No incluir códigos reales en ejemplos, historial compartido, logs ni configuraciones."
         },
-        "evidence": "Enlace aportado por el usuario (2026-12-07); no ejecutado.",
+        "evidence": "Enlace aportado por el usuario (2026-12-07). Prueba posterior de solo lectura sin código; ningún código real ejecutado.",
         "mayChangeAttendance": true,
         "includeInGeneratedTools": false
       }

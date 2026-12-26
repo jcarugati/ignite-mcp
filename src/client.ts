@@ -19,6 +19,7 @@ import { isValidIsoDate } from "./validation.ts"
 export const DEFAULT_BASE_URL = "https://gimnasys.com/ignite"
 export const SESSION_COOKIE_NAME = "gs_ignite"
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
+const CHECK_IN_WARNING = "Attendance may have been recorded; verify before trying again."
 
 class IgniteConfigError extends Schema.TaggedError<IgniteConfigError>()("IgniteConfigError", {
   message: Schema.String
@@ -286,6 +287,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
             : { mode: "login", generation: 0, authenticated: false }
         )
         const loginLock = yield* Semaphore.make(1)
+        const bookLock = yield* Semaphore.make(1)
 
         const baseHttp = (yield* HttpClient.HttpClient).pipe(
           HttpClient.mapRequest(HttpClientRequest.prependUrl(baseUrl))
@@ -509,8 +511,8 @@ export class IgniteClient extends Context.Service<IgniteClient, {
 
               const contentType = res.headers["content-type"]
               if (!isJsonContentType(contentType)) {
-                config.linked?.onExpiry()
-                yield* drainBody(res)
+                const body = yield* res.text.pipe(Effect.timeout(requestTimeoutMs), Effect.orElseSucceed(() => ""))
+                if (isLoginFormHtml(body)) config.linked?.onExpiry()
                 return { _tag: "expired", reason: "non-json", contentType: contentType ?? "missing" }
               }
 
@@ -671,7 +673,15 @@ export class IgniteClient extends Context.Service<IgniteClient, {
             response: outcome.response,
             bookings
           }
-          if (outcome._tag === "ok") return result
+          if (outcome._tag === "ok") {
+            const checked = beforeIds !== undefined && extractBookingIds(bookings) !== undefined
+            if (result.confirmed || checked) return result
+            return {
+              ...result,
+              ambiguous: true,
+              error: "Could not check the change; inspect bookings before retrying."
+            }
+          }
           return {
             ...result,
             ambiguous: true,
@@ -699,7 +709,12 @@ export class IgniteClient extends Context.Service<IgniteClient, {
         const getPaymentSummary = getJson("/api/pagos/resumen")
         const listNotifications = getJson("/api/notificaciones")
         const listNews = getHtml("/noticias").pipe(
-          Effect.map((html) => parseNewsHtml(html, `${baseUrl}/noticias`))
+          Effect.flatMap((html) => {
+            const news = parseNewsHtml(html, `${baseUrl}/noticias`)
+            return news !== null
+              ? Effect.succeed(news)
+              : Effect.fail(new IgniteApiError({ message: "Unexpected HTML response from /noticias: not the news page." }))
+          })
         )
 
         const bookSlot = Effect.fn("IgniteClient.bookSlot")(function*(idTurnoDisponibilidad: number) {
@@ -711,7 +726,18 @@ export class IgniteClient extends Context.Service<IgniteClient, {
             { idTurnoDisponibilidad },
             confirmBooked
           )
-        })
+        },
+        // A second booking would make the "which ID is new" check ambiguous. Refuse it instead of sending it late.
+        (book) =>
+          bookLock.withPermitsIfAvailable(1)(book).pipe(
+            Effect.flatMap(Option.match({
+              onNone: () =>
+                Effect.fail(new IgniteApiError({
+                  message: "Another booking is still running. This one was not sent; try again when it finishes."
+                })),
+              onSome: Effect.succeed
+            }))
+          ))
 
         const cancelBooking = Effect.fn("IgniteClient.cancelBooking")(function*(idReservaTurno: number) {
           if (!isPositiveSafeInt(idReservaTurno)) {
@@ -749,13 +775,13 @@ export class IgniteClient extends Context.Service<IgniteClient, {
             Effect.mapError((err) =>
               err._tag === "IgniteAuthError"
                 ? new IgniteAuthError({ message: redactCheckInCode(err.message, rawCode) })
-                : new IgniteApiError({ message: redactCheckInCode(err.message, rawCode) })
+                : new IgniteApiError({ message: `${redactCheckInCode(err.message, rawCode)} ${CHECK_IN_WARNING}` })
             )
           )
           const parsed = parseCheckInHtml(html)
           if (parsed === null) {
             return yield* new IgniteApiError({
-              message: "Unexpected HTML response from /ingreso: missing .g-ingreso card."
+              message: `Unexpected HTML response from /ingreso: missing .g-ingreso card. ${CHECK_IN_WARNING}`
             })
           }
           return redactCheckInResult(parsed, rawCode)

@@ -483,7 +483,7 @@ describe("IgniteClient session and read routes", () => {
     assert.equal(newsAfterRelogin.length, 2)
     assert.equal(fake.requestsTo("POST", "/ignite/login").length, 2)
 
-    assert.deepEqual(parseNewsHtml('<main><div class="ignite-page"><p>Sin noticias</p></div></main>'), [])
+    assert.deepEqual(parseNewsHtml('<main><div class="ignite-page"><p>Sin noticias</p></div></main>', "https://gym.test/ignite/noticias"), [])
 
     // Hyphenated wrapper/sibling classes, Object.prototype entity names, encoded style quotes, and page-relative URLs.
     const edgeParsed = parseNewsHtml(
@@ -527,6 +527,43 @@ describe("IgniteClient session and read routes", () => {
         featured: false
       }
     ])
+  })
+
+  it("reads nested, commented and punctuated news markup in full", () => {
+    const news = parseNewsHtml(
+      `<!-- <div class="news-card"><h5>Old</h5><p>Draft</p></div> -->
+       <div class="news-card">
+         <!-- </div> -->
+         <div class="news-img" style="background-image:url('a (1).jpg')"></div>
+         <span class="news-tag"><span>*</span> Aviso</span>
+         <h5>&ldquo;Hola&rdquo; &mdash; 18&deg; &#8230; &#x2014;</h5>
+         <p>Traer:</p><ul><li>Toalla</li><li>Agua<ul><li>Fr&iacute;a</li></ul></li></ul>
+         <div class="news-date"><span>06</span>/12</div>
+       </div>`,
+      "https://gym.test/ignite/noticias"
+    )
+    assert.deepEqual(news, [{
+      title: "“Hola” — 18° … —",
+      body: "Traer:\n\nToalla\n\nAgua\nFría",
+      tag: "* Aviso",
+      date: "06/12",
+      image: "https://gym.test/ignite/a%20(1).jpg",
+      featured: false
+    }])
+  })
+
+  it("reports an unrelated page on /noticias as an error, not as no news", async (t) => {
+    const fake = await startFakeIgniteServer(t, {
+      onRequest: (req, res) => {
+        if (req.path !== "/ignite/noticias") return false
+        res.writeHead(200, { "content-type": "text/html" })
+        res.end("<html><body><h1>En mantenimiento</h1></body></html>")
+        return true
+      }
+    })
+    const error = expectFailure(await fake.runtimeFor().runPromiseExit(IgniteClient.use((c) => c.listNews)))
+    assert.equal(error._tag, "IgniteApiError")
+    assert.match(error.message, /not the news page/)
   })
 
   it("treats 200 text/html login-form responses on /noticias as expired sessions", async (t) => {
@@ -642,6 +679,7 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
     // Existing booking has id 101; requesting slotId 101 without a new booking appearing must NOT confirm.
     const bookNoop = await runtime.runPromise(IgniteClient.use((c) => c.bookSlot(101)))
     assert.equal(bookNoop.confirmed, false)
+    assert.equal(bookNoop.ambiguous, undefined)
 
     // Cancelling an ID that was never booked (e.g. a slot ID 999) must NOT confirm.
     const cancelAbsent = await runtime.runPromise(IgniteClient.use((c) => c.cancelBooking(999)))
@@ -650,11 +688,45 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
     // Booking 101 is still listed, but its row lost the numeric ID after the POST.
     const lostId = await runtime.runPromise(IgniteClient.use((c) => c.cancelBooking(101)))
     assert.equal(lostId.confirmed, false)
+    assert.equal(lostId.ambiguous, true)
+    assert.match(lostId.error ?? "", /Could not check the change/)
     assert.deepEqual(lostId.bookings, [{ fecha: "2026-12-21", hora: "18:00", extra: "keep-me" }])
 
     // No row has an ID before or after the POST.
     const cancelNoIds = await runtime.runPromise(IgniteClient.use((c) => c.cancelBooking(101)))
     assert.equal(cancelNoIds.confirmed, false)
+    assert.equal(cancelNoIds.ambiguous, true)
+  })
+
+  it("refuses an overlapping booking without sending it, so one result cannot confirm the other", async (t) => {
+    let release = () => {}
+    const firstArrived = new Promise<void>((arrived) => {
+      release = arrived
+    })
+    let finishFirst = () => {}
+    const fake = await startFakeIgniteServer(t, {
+      onRequest: async (req, res) => {
+        // Slot 1 is accepted but never booked. Other slots use the normal booking route.
+        if (req.path !== "/ignite/api/reservar" || JSON.parse(req.body).idTurnoDisponibilidad !== 1) return false
+        await new Promise<void>((finish) => {
+          finishFirst = finish
+          release()
+        })
+        sendJson(res, 200, { ok: true })
+        return true
+      }
+    })
+    const runtime = fake.runtimeFor()
+    const first = runtime.runPromise(IgniteClient.use((c) => c.bookSlot(1)))
+    await firstArrived
+    const second = await runtime.runPromiseExit(IgniteClient.use((c) => c.bookSlot(2)))
+    finishFirst()
+    assert.match(expectFailure(second).message, /This one was not sent/)
+    assert.equal((await first).confirmed, false)
+    assert.equal(fake.requestsTo("POST", "/ignite/api/reservar").length, 1)
+
+    const retried = await runtime.runPromise(IgniteClient.use((c) => c.bookSlot(2)))
+    assert.equal(retried.confirmed, true)
   })
 
   it("does not retry POST after timeout and checks GET /api/mis-turnos for confirmation", async (t) => {
@@ -870,7 +942,7 @@ describe("check_in HTML parser and client", () => {
       status: "ok",
       ok: true,
       title: "¡Ingreso registrado!",
-      detail: "Turno 18:00¡A entrenar!",
+      detail: "Turno 18:00\n¡A entrenar!",
       studentName: "María & José",
       plan: "Pase Libre"
     })
@@ -1061,6 +1133,7 @@ describe("check_in HTML parser and client", () => {
       assert.equal(err._tag, "IgniteApiError", nextMode)
       assert.equal(ingresoAttempts, 1, `must not retry /ingreso on ${nextMode}`)
       assert.doesNotMatch(err.message, secretLeakRe, nextMode)
+      assert.match(err.message, /Attendance may have been recorded/, nextMode)
     }
 
     mode = "card-with-login-form"
@@ -1082,6 +1155,7 @@ describe("check_in HTML parser and client", () => {
     assert.equal(expiredErr._tag, "IgniteAuthError")
     assert.equal(ingresoAttempts, 2)
     assert.doesNotMatch(expiredErr.message, secretLeakRe)
+    assert.doesNotMatch(expiredErr.message, /Attendance may have been recorded/)
   })
 })
 
