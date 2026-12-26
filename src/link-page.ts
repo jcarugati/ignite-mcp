@@ -43,7 +43,7 @@ export function loginPage(csrf: string, client: string | undefined, callback: st
       <label for="password">Gimnasys password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>
       ${client ? `<label for="entrance">Your entrance code (optional)</label>
-      <input id="entrance" name="entrance" type="password" autocomplete="off" maxlength="512" aria-describedby="hint">
+      <input id="entrance" name="entrance" type="password" autocomplete="off" maxlength="512" pattern="(?!.*://).*" title="Enter only the code, not the full link" aria-describedby="hint">
       <p id="hint">Enter only the code from your gym QR to enable attendance check-in. It is encrypted with this session. Leave blank to disable.</p>` : ""}
       <button name="decision" value="approve">${client ? "Sign in and allow access" : "Sign in and disconnect"}</button>
       <button class="secondary" name="decision" value="deny" formnovalidate>Cancel</button>

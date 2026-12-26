@@ -56,6 +56,10 @@ const fake = createServer(async (req, res) => {
     res.writeHead(302, { location: "/ignite/login" })
     return res.end()
   }
+  if (name === "maintenance" || name === "signedOut") {
+    res.writeHead(200, { "content-type": "text/html" })
+    return res.end(name === "signedOut" ? '<form action="/ignite/login" method="post"></form>' : "<h1>Back soon</h1>")
+  }
   if (url.pathname === "/ignite/ingreso") {
     const code = url.searchParams.get("c")!
     checkIns.push(name + "/" + code)
@@ -223,7 +227,16 @@ it("rejects client, redirect, scope, resource, CSRF, login and PKCE failures, co
     csrf: form.csrf, decision: "approve", username: "member", password: "bad-secret"
   }, form.headers)
   assert.equal(failed.status, 400)
-  assert.doesNotMatch(await failed.text(), /bad-secret|gs_ignite/)
+  const failedPage = await failed.text()
+  assert.doesNotMatch(failedPage, /bad-secret|gs_ignite/)
+  assert.match(failedPage, /The gym site may also be unavailable/)
+  const pasted = await start()
+  const linkAsCode = await post("/api/authorize", {
+    csrf: pasted.csrf, decision: "approve", username: "member", password: "fake-member", entrance: "https://gym.example/?c=1"
+  }, pasted.headers)
+  assert.equal(linkAsCode.status, 400)
+  assert.match(linkAsCode.headers.get("content-type")!, /text\/html/)
+  assert.match(await linkAsCode.text(), /enter only the code, not the full link/)
   const valid = await grant("member")
   for (const change of [{ ...extra }, { code_verifier: "a".repeat(43) }, { redirect_uri: chat.redirect_uri + "#" },
     { scope: "other" }, { resource: issuer }, { code: "incorrect" }]) {
@@ -302,7 +315,21 @@ it("requires confirmation and ownership, keeps ambiguous POSTs single-shot and r
   assert.equal((await instance()(mcp(active))).status, 401)
 })
 
-it("uses the production fetch signature even when a platform passes a second argument", async () => {
+it("ends a link only when a read shows the login page, and warns about writes only after one was sent", async () => {
+  const kept = await login("maintenance")
+  const read = await call(kept, "list_my_bookings")
+  assert.equal(read.isError, true)
+  assert.match(read.content[0].text, /Request failed\.$/)
+  assert.equal((await instance()(mcp(kept))).status, 200)
+
+  const ended = await login("signedOut")
+  assert.equal((await instance()(mcp(ended, "list_my_bookings"))).status, 401)
+  assert.equal((await instance()(mcp(ended))).status, 401)
+  const checkIn = await call(await login("maintenance", "privateQR"), "check_in", { confirm: true })
+  assert.match(checkIn.content[0].text, /Verify any booking or attendance change/)
+})
+
+it("uses the production fetch signature even when a platform passes a second argument", async (t) => {
   process.env["LINK_ORIGIN"] = issuer
   process.env["LINK_KEY"] = key.toString("hex")
   process.env["LINK_DATABASE_URL"] = "postgresql://example:example@db.invalid/test"
@@ -310,7 +337,9 @@ it("uses the production fetch signature even when a platform passes a second arg
   const res = await Reflect.apply(endpoint.fetch, endpoint, [request, { waitUntil: () => {} }])
   assert.equal(res.status, 401)
   delete process.env["LINK_KEY"]
+  const log = t.mock.method(console, "error", () => {})
   assert.equal((await endpoint.fetch(request)).status, 503)
+  assert.deepEqual(log.mock.calls.map(c => c.arguments), [["Linked endpoint setup failed: check the LINK_ settings."]])
 })
 
 it("does not let a distinct case-sensitive login revoke another member", async () => {

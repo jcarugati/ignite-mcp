@@ -193,7 +193,7 @@ export const createIgniteMcpServer = (runEffect: IgniteEffectRunner, mode: ToolM
     "cancel_booking",
     {
       description:
-        "Cancel an existing booked class (POST /api/cancelar). Changes a real booking and requires explicit user authorization for that exact slot. Pass idReservaTurno from list_my_bookings (NOT the slot ID from list_schedule). Confirms state via GET /api/mis-turnos and never auto-retries after timeout or ambiguous responses.",
+        "Cancel an existing booked class (POST /api/cancelar). Changes a real booking and requires explicit user authorization for that exact booking. Pass idReservaTurno from list_my_bookings (NOT the slot ID from list_schedule). Confirms state via GET /api/mis-turnos and never auto-retries after timeout or ambiguous responses.",
       inputSchema: linked ? cancelBookingInputSchema.extend({ confirm: confirmation }) : cancelBookingInputSchema,
       ...write
     },

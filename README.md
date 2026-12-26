@@ -50,11 +50,12 @@ The table shows private and stdio inputs. Member writes also require explicit co
 - **Only call them when the user explicitly asks to perform that action** (booking/cancelling that exact slot, or checking in to the gym). Automated tests and unattended runs must never invoke them against the live `gimnasys.com` site.
 - `book_slot` and `cancel_booking` are **not** an atomic reschedule: cancelling one class does not guarantee the replacement slot can be booked.
 - Safety policy:
+  - Private MCP runs one `book_slot` at a time per process. An overlapping call is refused without being sent, because the confirmation could not tell the two bookings apart.
   - Never auto-retried after a timeout, network error, or ambiguous response (an exact same-origin `302` to `/ignite/login` before the request ran may re-login and retry once).
   - After every booking `POST` (success or ambiguous), the server calls `GET /api/mis-turnos` and returns `{ confirmed, response, bookings }` (plus `ambiguous: true` and `error` if the write outcome was ambiguous).
   - `check_in` validates the code server-side on `GET /ingreso?c=<code>` (no confirmation POST), parses the `.g-ingreso` HTML card into `{ status, ok, title, detail, studentName?, plan? }`, and never logs or echoes the check-in code or query string.
   - Linked tools return generic failures to avoid exposing upstream diagnostics. Private MCP surfaces JSON error messages directly.
-- Note: neither booking `POST` route nor a real check-in code has been executed against the live Gimnasys server; booking payloads/responses are inferred from the frontend and verified against the local fake server, and `/ingreso` HTML states were verified via a read-only probe without a code (`docs/openapi.json` v0.4.0 predates that read-only probe and keeps `/ingreso` documented as unvisited navigation).
+- Note: neither booking `POST` route nor a real check-in code has been executed against the live Gimnasys server; booking payloads/responses are inferred from the frontend and verified against the local fake server, and `/ingreso` HTML states were verified via a read-only probe without a code.
 
 ## Out of scope
 
@@ -63,7 +64,7 @@ The table shows private and stdio inputs. Member writes also require explicit co
 
 ## Private and local session handling
 
-- Login flow: `GET /ignite/login` followed by `POST /ignite/login` (`application/x-www-form-urlencoded` with `username` and `password`). A live read-only probe verified that a successful login returns `302` with `Location: /ignite/dashboard` and sets the `gs_ignite` cookie, which is kept in memory only. (`docs/openapi.json` v0.4.0 leaves `/login` POST details marked unverified; failed login behavior also remains unverified and is assumed to redirect back to `/ignite/login`.)
+- Login flow: `GET /ignite/login` followed by `POST /ignite/login` (`application/x-www-form-urlencoded` with `username` and `password`). A live read-only probe verified that a successful login returns `302` with `Location: /ignite/dashboard` and sets the `gs_ignite` cookie, which is kept in memory only. (Failed login behavior remains unverified and is assumed to redirect back to `/ignite/login`.)
 - Requests use `redirect: "manual"`. On API calls, a same-origin `302` to `/ignite/login` (or a non-JSON response on GETs) triggers one re-login and one retry, then fails with a clear error.
 - `Content-Type` must be JSON before parsing JSON GET responses (`list_news` checks `text/html` and parses the `.news-hero` / `.news-card` blocks from `/noticias` because Gimnasys has no `/api/noticias` JSON route). Parsed JSON is passed through with unknown fields preserved (live verification observed `total` as an integer and an extra `rechazado` field on `/api/pagos/resumen`).
 - Booking dates and times carry no timezone (interpret as `America/Argentina/Buenos_Aires`); `list_notifications` timestamps (`fecha_creacion`) are UTC.
@@ -112,7 +113,7 @@ A completed command prints one JSON value to stdout and exits 0. Check `confirme
 |----------|----------|---------|
 | `IGNITE_USERNAME` | Yes (login mode) | Ignite Barbell account username. |
 | `IGNITE_PASSWORD` | Yes (login mode) | Ignite Barbell account password. |
-| `IGNITE_SESSION_COOKIE` | Alternative to user/pass | Full `Cookie` header value (`gs_ignite=<value>`) used directly without calling `/login`. |
+| `IGNITE_SESSION_COOKIE` | Alternative to user/pass | Full `Cookie` header value (`gs_ignite=<value>`) used directly. `/login` is only called after it expires, and only if username and password are also set. |
 | `MCP_AUTH_TOKEN` | Yes (Vercel `/api/mcp`) | High-entropy Bearer token (`openssl rand -hex 32`). `/api/mcp` fails closed with HTTP `500` if unset. Requests without a matching `Authorization: Bearer <token>` receive HTTP `401`. |
 | `IGNITE_CHECKIN_CODE` | Required for CLI `check_in`, optional for MCP | Gym entrance QR check-in code. MCP uses it when `code` is omitted. Treat as sensitive (never commit real values). |
 | `IGNITE_BASE_URL` | No | Overrides `https://gimnasys.com/ignite` (mainly for local testing). |
@@ -156,7 +157,7 @@ Export your Bearer token into `IGNITE_MCP_TOKEN` (from your shell or secret mana
   "mcpServers": {
     "ignite": {
       "type": "http",
-      "url": "https://ignite-mcp.vercel.app/api/mcp",
+      "url": "https://<your-app>.vercel.app/api/mcp",
       "headers": {
         "Authorization": "Bearer ${IGNITE_MCP_TOKEN}"
       }
@@ -165,12 +166,10 @@ Export your Bearer token into `IGNITE_MCP_TOKEN` (from your shell or secret mana
 }
 ```
 
-(If you deploy your own copy, replace `https://ignite-mcp.vercel.app/api/mcp` with your deployment URL.)
-
 Direct HTTP requests to `POST /api/mcp` require `Authorization: Bearer <token>`, `Content-Type: application/json`, and `Accept: application/json, text/event-stream` (authenticated non-`POST` methods return `405`):
 
 ```bash
-printf 'Authorization: Bearer %s\n' "$IGNITE_MCP_TOKEN" | curl -sS https://ignite-mcp.vercel.app/api/mcp -H @- \
+printf 'Authorization: Bearer %s\n' "$IGNITE_MCP_TOKEN" | curl -sS https://<your-app>.vercel.app/api/mcp -H @- \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
@@ -184,10 +183,10 @@ If you want to run the server directly with a copied browser session instead of 
 
 1. Log in at `https://gimnasys.com/ignite` in a desktop browser.
 2. Open DevTools:
-   - **Chrome / Chromium**: **Application** → **Cookies** → `https://gimnasys.com` → copy the `gs_ignite` cookie value.
-   - **Firefox**: **Storage** → **Cookies** → `https://gimnasys.com` → copy the `gs_ignite` cookie value.
-   - Alternatively, open the **Network** tab, click any `/ignite/api/` request, and copy its `Cookie` request header.
-3. Inject the full cookie header via `IGNITE_SESSION_COOKIE` in your secret manager.
+   - **Chrome / Chromium**: **Application** → **Cookies** → `https://gimnasys.com` → copy the `gs_ignite` cookie value and pass it as `gs_ignite=<value>`.
+   - **Firefox**: **Storage** → **Cookies** → `https://gimnasys.com` → copy the `gs_ignite` cookie value and pass it as `gs_ignite=<value>`.
+   - Alternatively, open the **Network** tab, click any `/ignite/api/` request, and copy its `Cookie` request header. It already starts with `gs_ignite=`, so pass it unchanged.
+3. Inject that value via `IGNITE_SESSION_COOKIE` in your secret manager.
    When `IGNITE_SESSION_COOKIE` is set without `IGNITE_USERNAME`/`IGNITE_PASSWORD`, the server skips `/login`. If the cookie expires (`302` to `/ignite/login`), tool calls fail with a clear `"Session expired; copy a fresh IGNITE_SESSION_COOKIE from your browser."` error.
 
 > **Security warning**: The `gs_ignite` cookie grants the same account access as your password. Store it only in a password manager or ephemeral local environment, and **never** paste it in chat messages, git-tracked configs, or logs.
