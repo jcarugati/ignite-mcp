@@ -71,7 +71,7 @@ The table shows private and stdio inputs. Member writes also require explicit co
 
 ## Install
 
-1. **Prerequisites**: Node.js 24+ (tested with Node.js 26) and npm.
+1. **Prerequisites**: Node.js 24+ (tested with Node.js 24 and 26) and npm.
 2. **Clone, install, build, and test**:
    ```bash
    git clone https://github.com/jcarugati/ignite-mcp.git

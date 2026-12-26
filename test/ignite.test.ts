@@ -416,7 +416,7 @@ describe("IgniteClient session and read routes", () => {
         return false
       }
     })
-    const runtime = fake.runtimeFor({ ...studentLogin, requestTimeoutMs: 80 })
+    const runtime = fake.runtimeFor({ ...studentLogin, requestTimeoutMs: 500 })
 
     const payments = await runtime.runPromise(IgniteClient.use((c) => c.getPaymentSummary))
     assert.equal((payments as { total: number }).total, 50000)
@@ -659,7 +659,7 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
         if (req.method === "POST" && req.path === "/ignite/api/reservar") {
           // Server creates booking (real shape without idTurnoDisponibilidad) then stalls past timeout.
           state.bookings.push({ id: 300, fecha: "2026-12-23", hora: "19:00" })
-          await new Promise((resolve) => setTimeout(resolve, 250))
+          await new Promise((resolve) => setTimeout(resolve, 1_000))
           if (!res.writableEnded) {
             sendJson(res, 200, { ok: true })
           }
@@ -668,7 +668,7 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
         return false
       }
     })
-    const runtime = fake.runtimeFor({ ...studentLogin, requestTimeoutMs: 80 })
+    const runtime = fake.runtimeFor({ ...studentLogin, requestTimeoutMs: 500 })
 
     const result = await runtime.runPromise(IgniteClient.use((c) => c.bookSlot(777)))
     assert.equal(fake.requestsTo("POST", "/ignite/api/reservar").length, 1, "POST must NOT be retried after timeout")
@@ -1038,13 +1038,13 @@ describe("check_in HTML parser and client", () => {
         if (req.path !== "/ignite/ingreso") return false
         ingresoAttempts++
         const [status, headers, body] = replies[mode] // Read before the wait: the test moves on meanwhile.
-        if (mode === "timeout") await new Promise((resolve) => setTimeout(resolve, 250))
+        if (mode === "timeout") await new Promise((resolve) => setTimeout(resolve, 1_000))
         if (!res.writableEnded) res.writeHead(status, headers).end(body)
         return true
       }
     })
 
-    const runtime = fake.runtimeFor({ ...studentLogin, requestTimeoutMs: 80 })
+    const runtime = fake.runtimeFor({ ...studentLogin, requestTimeoutMs: 500 })
 
     for (const nextMode of ["500", "timeout", "non-html", "missing-card"] as const) {
       mode = nextMode
