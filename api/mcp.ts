@@ -1,11 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto"
 import * as ManagedRuntime from "effect/ManagedRuntime"
-import { IgniteClient, type IgniteConfigError } from "../src/client.ts"
+import { IgniteClient } from "../src/client.ts"
 import { serveMcp } from "../src/http.ts"
 
-export interface McpHttpHandlerOptions {
+interface McpHttpHandlerOptions {
   readonly getAuthToken?: () => string | undefined
-  readonly getRuntime?: () => ManagedRuntime.ManagedRuntime<IgniteClient, IgniteConfigError>
 }
 
 const sha256 = (value: string): Buffer => createHash("sha256").update(value, "utf8").digest()
@@ -18,20 +17,12 @@ const isAuthorized = (authHeader: string | null, expectedToken: string): boolean
 }
 
 // Module-scope runtime so warm serverless instances reuse the in-memory gs_ignite session cookie.
-let sharedRuntime: ManagedRuntime.ManagedRuntime<IgniteClient, IgniteConfigError> | undefined
-
-const getSharedRuntime = (): ManagedRuntime.ManagedRuntime<IgniteClient, IgniteConfigError> => {
-  if (sharedRuntime === undefined) {
-    sharedRuntime = ManagedRuntime.make(IgniteClient.layerFromEnv)
-  }
-  return sharedRuntime
-}
+const sharedRuntime = ManagedRuntime.make(IgniteClient.layerFromEnv)
 
 export const createMcpHttpHandler = (
   options: McpHttpHandlerOptions = {}
 ): ((request: Request) => Promise<Response>) => {
   const getAuthToken = options.getAuthToken ?? (() => process.env["MCP_AUTH_TOKEN"])
-  const getRuntime = options.getRuntime ?? getSharedRuntime
 
   return async (request: Request): Promise<Response> => {
     const expectedToken = getAuthToken()?.trim()
@@ -49,7 +40,7 @@ export const createMcpHttpHandler = (
       )
     }
 
-    return serveMcp(request, (effect) => getRuntime().runPromiseExit(effect))
+    return serveMcp(request, (effect) => sharedRuntime.runPromiseExit(effect))
   }
 }
 

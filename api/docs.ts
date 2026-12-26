@@ -1,5 +1,6 @@
 import { CLI_HELP } from "../src/cli-help.ts"
 import { externalIcon, landing } from "../src/landing.ts"
+import { escapeHtml } from "../src/link-page.ts"
 import openapi from "../docs/openapi.json" with { type: "json" }
 
 const REPO_URL = "https://github.com/jcarugati/ignite-mcp"
@@ -157,9 +158,11 @@ const ENV_VARS: ReadonlyArray<DocEnvVar> = [
   }
 ]
 
+const INSTALL_COMMANDS = [`git clone ${REPO_URL}.git`, "cd ignite-mcp", "npm ci", "npm run build"]
+
 const LOCAL_CLI = {
   runtime: "Node.js 24+",
-  commands: [`git clone ${REPO_URL}.git`, "cd ignite-mcp", "npm ci", "npm run build", "node dist/cli.js --help"],
+  commands: [...INSTALL_COMMANDS, "node dist/cli.js --help"],
   usage: "Run node dist/cli.js in the built checkout, or run npm link once to use ignite. Help needs no credentials.",
   auth: "Inject IGNITE_USERNAME and IGNITE_PASSWORD or the full IGNITE_SESSION_COOKIE header through the environment. No MCP server or Bearer token is needed. Keep secrets out of command arguments and logs.",
   examples: [
@@ -211,22 +214,10 @@ const SMOKE_TEST_CURL = `printf 'Authorization: Bearer %s\\n' "$IGNITE_MCP_TOKEN
 
 const HTTP_CLIENT_NOTES = {
   claudeCode:
-    "In Claude Code (.mcp.json), uses ${IGNITE_MCP_TOKEN} header expansion as shown above (Claude Desktop uses the local stdio path below).",
+    "Use ${IGNITE_MCP_TOKEN} header expansion in .mcp.json as shown above (Claude Desktop uses the local stdio path below).",
   cursor: "Use ${env:IGNITE_MCP_TOKEN} inside headers instead of ${IGNITE_MCP_TOKEN}.",
   hermes: "Configure remote MCP servers under mcp_servers: in config.yaml (not mcpServers JSON)."
 } as const
-
-const escapeHtml = (value: string): string =>
-  value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;")
-
-const HTTP_CLIENT_CONFIG_HTML = escapeHtml(JSON.stringify(HTTP_CLIENT_CONFIG, null, 2))
-const STDIO_CLIENT_CONFIG_HTML = escapeHtml(JSON.stringify(STDIO_CLIENT_CONFIG, null, 2))
-const SMOKE_TEST_CURL_HTML = escapeHtml(SMOKE_TEST_CURL)
 
 const buildDocsJson = (origin: string, memberOrigin: string) => ({
   name: "ignite-mcp",
@@ -271,7 +262,7 @@ const buildDocsJson = (origin: string, memberOrigin: string) => ({
     },
     localStdio: {
       runtime: "Node.js 24+",
-      commands: [`git clone ${REPO_URL}.git`, "cd ignite-mcp", "npm install", "npm run build"],
+      commands: INSTALL_COMMANDS,
       authOptions: [
         "IGNITE_USERNAME + IGNITE_PASSWORD (automatic login and in-memory gs_ignite cookie refresh)",
         'IGNITE_SESSION_COOKIE: copy the bare gs_ignite value from Chrome (Application -> Cookies) or Firefox (Storage -> Cookies) and pass "gs_ignite=<value>", OR copy the full Cookie header from the Network tab and pass it verbatim without repeating gs_ignite=. Gimnasys issues no JSON/Bearer token and gs_ignite grants full account access.'
@@ -367,7 +358,7 @@ const buildDocsHtml = (origin: string, memberOrigin: string): string => {
         </tbody>
       </table>
     </div>
-    <p class="subtitle" style="margin-top:0.75rem">Booking dates/times have no timezone (interpret as <code>America/Argentina/Buenos_Aires</code>); notification timestamps are UTC. Booking write tools confirm state via <code>GET /api/mis-turnos</code>; <code>check_in</code> parses the <code>.g-ingreso</code> card without logging or echoing the code. Write tools never auto-retry on timeout or ambiguous responses.</p>
+    <p style="margin-top:0.75rem">Booking dates/times have no timezone (interpret as <code>America/Argentina/Buenos_Aires</code>); notification timestamps are UTC. Booking write tools confirm state via <code>GET /api/mis-turnos</code>; <code>check_in</code> parses the <code>.g-ingreso</code> card without logging or echoing the code. Write tools never auto-retry on timeout or ambiguous responses.</p>
     </details>
 
     <details id="operator">
@@ -396,25 +387,19 @@ const buildDocsHtml = (origin: string, memberOrigin: string): string => {
 
     <h3 id="setup-vercel">Path 1 — Private Vercel deployment (single user)</h3>
     <ol>
-      <li><strong>Fork or import the repo:</strong> import <a href="${REPO_URL}"><code>jcarugati/ignite-mcp</code></a> into Vercel using the <strong>Node.js 24+</strong> runtime. <code>vercel.json</code> runs <code>npm run typecheck &amp;&amp; npm run build</code> automatically.</li>
+      <li><strong>Fork or import the repo:</strong> import <a href="${REPO_URL}"><code>jcarugati/ignite-mcp</code></a> into Vercel using the <strong>Node.js 24+</strong> runtime. <code>vercel.json</code> runs <code>npm run typecheck</code> automatically.</li>
       <li><strong>Generate a strong Bearer token</strong> for <code>MCP_AUTH_TOKEN</code>:
         <pre><code>openssl rand -hex 32</code></pre>
       </li>
-      <li><strong>Set Sensitive Environment Variables</strong> in Vercel only in your private environment:
-        <ul>
-          <li><code>IGNITE_USERNAME</code> — your Ignite Barbell student username.</li>
-          <li><code>IGNITE_PASSWORD</code> — your Ignite Barbell student password.</li>
-          <li><code>MCP_AUTH_TOKEN</code> — the random Bearer token generated above.</li>
-          <li><code>IGNITE_CHECKIN_CODE</code> <em>(optional)</em> — the <code>c</code> query parameter from the gym entrance QR URL (<code>/ignite/ingreso?c=&lt;code_placeholder&gt;</code>), used as the default when <code>check_in</code> is called without <code>code</code>. Never commit real codes.</li>
-        </ul>
-        <p class="subtitle" style="margin:0.35rem 0 0">Warm Vercel instances reuse the in-memory <code>gs_ignite</code> cookie across requests; cold starts re-login automatically.</p>
+      <li><strong>Set Sensitive Environment Variables</strong> in Vercel only in your private environment: <code>IGNITE_USERNAME</code>, <code>IGNITE_PASSWORD</code>, <code>MCP_AUTH_TOKEN</code> and optionally <code>IGNITE_CHECKIN_CODE</code> (<a href="#env-vars">details</a>).
+        <p style="margin:0.35rem 0 0">Warm Vercel instances reuse the in-memory <code>gs_ignite</code> cookie across requests; cold starts re-login automatically.</p>
       </li>
       <li><strong>Deploy and smoke-test your own deployment</strong> with <code>curl</code> (direct HTTP calls require <code>Authorization</code>, <code>Content-Type: application/json</code>, and <code>Accept: application/json, text/event-stream</code>):
-        <pre><code>${SMOKE_TEST_CURL_HTML}</code></pre>
-        <p class="subtitle" style="margin:0">Point the URL at your own Vercel deployment (never send your token to someone else's host). Expect HTTP <code>200</code> listing all ${TOOLS.length} tools including <code>check_in</code>.</p>
+        <pre><code>${escapeHtml(SMOKE_TEST_CURL)}</code></pre>
+        <p style="margin:0">Point the URL at your own Vercel deployment (never send your token to someone else's host). Expect HTTP <code>200</code> listing all ${TOOLS.length} tools including <code>check_in</code>.</p>
       </li>
       <li><strong>Configure your MCP client (Claude Code, Cursor, Hermes, etc.):</strong>
-        <pre><code>${HTTP_CLIENT_CONFIG_HTML}</code></pre>
+        <pre><code>${escapeHtml(JSON.stringify(HTTP_CLIENT_CONFIG, null, 2))}</code></pre>
         <ul>
           <li><strong>Claude Code:</strong> ${escapeHtml(HTTP_CLIENT_NOTES.claudeCode)}</li>
           <li><strong>Cursor:</strong> ${escapeHtml(HTTP_CLIENT_NOTES.cursor)}</li>
@@ -426,10 +411,7 @@ const buildDocsHtml = (origin: string, memberOrigin: string): string => {
     <h3 id="setup-stdio">Path 2 — Run locally via stdio</h3>
     <ol>
       <li><strong>Clone, install, and build</strong> (requires Node.js 24+):
-        <pre><code>git clone ${REPO_URL}.git
-cd ignite-mcp
-npm install
-npm run build</code></pre>
+        <pre><code>${escapeHtml(INSTALL_COMMANDS.join("\n"))}</code></pre>
       </li>
       <li><strong>Choose an Ignite authentication mode:</strong>
         <ul>
@@ -451,8 +433,8 @@ npm run build</code></pre>
       </li>
       <li><strong>Optional check-in code:</strong> set <code>IGNITE_CHECKIN_CODE</code> to the <code>c</code> query parameter from <code>/ignite/ingreso?c=&lt;code_placeholder&gt;</code> so <code>check_in</code> can run without passing <code>code</code> each time.</li>
       <li><strong>Configure your stdio MCP client</strong> (replace placeholders or use your client's env/secret expansion rather than committing plaintext credentials):
-        <pre><code>${STDIO_CLIENT_CONFIG_HTML}</code></pre>
-        <p class="subtitle" style="margin:0">If your client inherits shell variables, omit the <code>env</code> block (or use your client's env-ref syntax) instead of leaving literal placeholders. For cookie mode, replace <code>IGNITE_USERNAME</code> and <code>IGNITE_PASSWORD</code> with <code>"IGNITE_SESSION_COOKIE": "gs_ignite=&lt;value&gt;"</code>. Only add <code>"IGNITE_CHECKIN_CODE": "&lt;code_placeholder&gt;"</code> if you have a real gym QR code.</p>
+        <pre><code>${escapeHtml(JSON.stringify(STDIO_CLIENT_CONFIG, null, 2))}</code></pre>
+        <p style="margin:0">If your client inherits shell variables, omit the <code>env</code> block (or use your client's env-ref syntax) instead of leaving literal placeholders. For cookie mode, replace <code>IGNITE_USERNAME</code> and <code>IGNITE_PASSWORD</code> with <code>"IGNITE_SESSION_COOKIE": "gs_ignite=&lt;value&gt;"</code>. Only add <code>"IGNITE_CHECKIN_CODE": "&lt;code_placeholder&gt;"</code> if you have a real gym QR code.</p>
       </li>
     </ol>
 
@@ -537,7 +519,7 @@ const wantsJson = (request: Request, url: URL): boolean => {
   return jsonQ > htmlQ
 }
 
-export const handleDocsRequest = (request: Request): Response => {
+const handleDocsRequest = (request: Request): Response => {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return Response.json(
       { error: "Method not allowed." },
@@ -546,47 +528,28 @@ export const handleDocsRequest = (request: Request): Response => {
   }
 
   const url = new URL(request.url)
-  const format = url.searchParams.get("format")?.toLowerCase()
-  const baseHeaders = {
-    "cache-control": "public, max-age=300",
-    "x-content-type-options": "nosniff"
-  }
-
-  if (format === "openapi" || url.pathname === "/openapi.json") {
-    const body = request.method === "HEAD" ? null : JSON.stringify(openapi, null, 2)
-    return new Response(body, {
-      status: 200,
+  // HEAD never builds the body.
+  const respond = (body: () => string, type: string, extra: Record<string, string> = {}) =>
+    new Response(request.method === "HEAD" ? null : body(), {
       headers: {
-        ...baseHeaders,
-        "content-type": "application/json; charset=utf-8"
+        "cache-control": "public, max-age=300",
+        "x-content-type-options": "nosniff",
+        "content-type": `${type}; charset=utf-8`,
+        ...extra
       }
     })
+
+  if (url.searchParams.get("format")?.toLowerCase() === "openapi" || url.pathname === "/openapi.json") {
+    return respond(() => JSON.stringify(openapi, null, 2), "application/json")
   }
 
   // The hosted member routes only accept the exact OAuth issuer, even on deployment aliases.
   const issuer = process.env["LINK_ORIGIN"]
   const memberOrigin = issuer?.startsWith("https://") && URL.parse(issuer)?.origin === issuer ? issuer : url.origin
-  if (wantsJson(request, url)) {
-    const body = request.method === "HEAD" ? null : JSON.stringify(buildDocsJson(url.origin, memberOrigin), null, 2)
-    return new Response(body, {
-      status: 200,
-      headers: {
-        ...baseHeaders,
-        "content-type": "application/json; charset=utf-8",
-        vary: "Accept"
-      }
-    })
-  }
-
-  const body = request.method === "HEAD" ? null : buildDocsHtml(url.origin, memberOrigin)
-  return new Response(body, {
-    status: 200,
-    headers: {
-      ...baseHeaders,
-      "content-type": "text/html; charset=utf-8",
-      vary: "Accept"
-    }
-  })
+  const vary = { vary: "Accept" }
+  return wantsJson(request, url)
+    ? respond(() => JSON.stringify(buildDocsJson(url.origin, memberOrigin), null, 2), "application/json", vary)
+    : respond(() => buildDocsHtml(url.origin, memberOrigin), "text/html", vary)
 }
 
 export default {

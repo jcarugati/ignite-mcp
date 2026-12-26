@@ -5,7 +5,7 @@ import * as Exit from "effect/Exit"
 import * as ManagedRuntime from "effect/ManagedRuntime"
 import * as Redacted from "effect/Redacted"
 import { z } from "zod"
-import { DEFAULT_BASE_URL, IgniteClient, IgniteApiError } from "./client.ts"
+import { codeForms, DEFAULT_BASE_URL, IgniteClient, IgniteApiError } from "./client.ts"
 import { serveMcp } from "./http.ts"
 import { lifetime, links, scope, type Authorization, type Client, type Query } from "./links.ts"
 import { loginPage, page } from "./link-page.ts"
@@ -84,9 +84,7 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
     return res
   }
 
-  async function submit(req: Request, p: URLSearchParams) {
-    const csrf = p.get("csrf")
-    if (req.headers.get("origin") !== issuer || !csrf || !randomId.test(csrf)) return failure()
+  async function submit(req: Request, p: URLSearchParams, csrf: string) {
     const prefix = cookieName(csrf) + "="
     const cookie = req.headers.get("cookie")?.split(/;\s*/).find(c => c.startsWith(prefix))?.slice(prefix.length)
     if (!cookie) return failure()
@@ -141,8 +139,7 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
     let attempted = false
     const raw = session.cookie.slice(session.cookie.indexOf("=") + 1)
     const secrets = [raw, decodeURIComponent(raw), encodeURIComponent(raw), bearer, "gs_ignite"]
-    const codes = [session.entrance, encodeURIComponent(session.entrance),
-      new URLSearchParams({ c: session.entrance }).toString().slice(2)].filter(Boolean)
+    const codes = codeForms(session.entrance).filter(Boolean)
     const sensitive = (text: string) => secrets.some(secret => text.includes(secret))
     const containsCode = (text: string) => codes.some(code => text === code ||
       (text.includes(code) && !/^(?:\d{4}-\d{2}-\d{2}(?:[T ][\d:.+Z-]+)?|\d{2}:\d{2}(?::\d{2})?)$/.test(text)))
@@ -223,11 +220,10 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
     const form = new URLSearchParams(body)
     if (!unique(form) || form.has("client_secret") || form.has("client_assertion")) return failure()
     if (path === "/api/authorize") {
-      const res = await submit(req, form)
       const csrf = form.get("csrf")
-      if (csrf && randomId.test(csrf) && req.headers.get("origin") === issuer) {
-        res.headers.set("set-cookie", `${cookieName(csrf)}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`)
-      }
+      if (req.headers.get("origin") !== issuer || !csrf || !randomId.test(csrf)) return failure()
+      const res = await submit(req, form, csrf)
+      res.headers.set("set-cookie", `${cookieName(csrf)}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`)
       return res
     }
     if (path === "/api/token") return token(form)
