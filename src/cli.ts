@@ -1,42 +1,40 @@
 #!/usr/bin/env node
-import * as Cause from "effect/Cause"
-import * as Effect from "effect/Effect"
-import * as Exit from "effect/Exit"
+import type * as Effect from "effect/Effect"
 import * as Regex from "effect/RegExp"
-import { IgniteClient, type IgniteClientError, SESSION_COOKIE_NAME } from "./client.ts"
+import type { IgniteClient, IgniteClientError } from "./client.ts"
 import { CLI_HELP } from "./cli-help.ts"
 
-const commandEffect = (
+const commandCall = (
   [command, ...args]: string[]
-): Effect.Effect<unknown, IgniteClientError, IgniteClient> | undefined => {
+): ((c: IgniteClient["Service"]) => Effect.Effect<unknown, IgniteClientError>) | undefined => {
   if (args.length === 0) {
     switch (command) {
-      case "list_my_bookings": return IgniteClient.use((c) => c.listMyBookings)
-      case "get_makeup_credits": return IgniteClient.use((c) => c.getMakeupCredits)
-      case "get_payment_summary": return IgniteClient.use((c) => c.getPaymentSummary)
-      case "list_notifications": return IgniteClient.use((c) => c.listNotifications)
-      case "list_news": return IgniteClient.use((c) => c.listNews)
+      case "list_my_bookings": return (c) => c.listMyBookings
+      case "get_makeup_credits": return (c) => c.getMakeupCredits
+      case "get_payment_summary": return (c) => c.getPaymentSummary
+      case "list_notifications": return (c) => c.listNotifications
+      case "list_news": return (c) => c.listNews
     }
   }
 
   const [first, second, third] = args
   if (command === "get_availability" && args.length === 2 && first && second) {
-    return IgniteClient.use((c) => c.getAvailability(first, second))
+    return (c) => c.getAvailability(first, second)
   }
   if (command === "list_schedule" && args.length === 1 && first) {
-    return IgniteClient.use((c) => c.listSchedule(first))
+    return (c) => c.listSchedule(first)
   }
   if (command === "check_in" && args.length === 1 && first === "--confirm") {
-    return IgniteClient.use((c) => c.checkIn())
+    return (c) => c.checkIn()
   }
   if (args.length !== 3 || third !== "--confirm" || !second || !/^[1-9]\d*$/.test(second)) return
   const id = Number(second)
-  if (command === "book_slot" && first === "--slot-id") return IgniteClient.use((c) => c.bookSlot(id))
-  if (command === "cancel_booking" && first === "--booking-id") return IgniteClient.use((c) => c.cancelBooking(id))
+  if (command === "book_slot" && first === "--slot-id") return (c) => c.bookSlot(id)
+  if (command === "cancel_booking" && first === "--booking-id") return (c) => c.cancelBooking(id)
 }
 
 // Even a completed request can include upstream text, e.g. an ambiguous POST.
-const resultJson = (result: unknown): string => {
+const resultJson = (result: unknown, sessionCookieName: string): string => {
   const env = process.env
   const cookie = env["IGNITE_SESSION_COOKIE"]
   const secrets = [
@@ -54,7 +52,7 @@ const resultJson = (result: unknown): string => {
   )
   const redact = (text: string) => text.replace(pattern, "[REDACTED]")
   return JSON.stringify(result, function(key, value: unknown) {
-    if (!Array.isArray(this) && (key === SESSION_COOKIE_NAME || redact(key) !== key)) return undefined
+    if (!Array.isArray(this) && (key === sessionCookieName || redact(key) !== key)) return undefined
     return typeof value === "string" ? redact(value) : value
   })
 }
@@ -69,12 +67,16 @@ const main = async (args: string[]): Promise<void> => {
     process.stdout.write(`${CLI_HELP}\n`)
     return
   }
-  const effect = commandEffect(args)
-  if (!effect) return fail("Invalid arguments. Writes require --confirm. See ignite --help.")
+  const call = commandCall(args)
+  if (!call) return fail("Invalid arguments. Writes require --confirm. See ignite --help.")
 
-  const exit = await Effect.runPromiseExit(Effect.provide(effect, IgniteClient.layerFromEnv))
+  // Loaded here so help and rejected arguments skip the client's startup cost.
+  const [Cause, Effect, Exit, { IgniteClient, SESSION_COOKIE_NAME }] = await Promise.all([
+    import("effect/Cause"), import("effect/Effect"), import("effect/Exit"), import("./client.ts")
+  ])
+  const exit = await Effect.runPromiseExit(Effect.provide(IgniteClient.use(call), IgniteClient.layerFromEnv))
   if (Exit.isSuccess(exit)) {
-    process.stdout.write(`${resultJson(exit.value)}\n`)
+    process.stdout.write(`${resultJson(exit.value, SESSION_COOKIE_NAME)}\n`)
     return
   }
 
