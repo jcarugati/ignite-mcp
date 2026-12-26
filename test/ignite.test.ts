@@ -471,7 +471,7 @@ describe("IgniteClient session and read routes", () => {
       baseUrl: fake.baseUrl,
       username: Redacted.make("student@example.com"),
       password: Redacted.make("s3cr3t! $pass"),
-      requestTimeoutMs: 80
+      requestTimeoutMs: 500
     })
 
     try {
@@ -812,7 +812,7 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
           postCount++
           // Server creates booking (real shape without idTurnoDisponibilidad) then stalls past timeout.
           state.bookings.push({ id: 300, fecha: "2026-12-23", hora: "19:00" })
-          await new Promise((resolve) => setTimeout(resolve, 250))
+          await new Promise((resolve) => setTimeout(resolve, 1000))
           if (!res.writableEnded) {
             res.writeHead(200, { "content-type": "application/json" })
             res.end(JSON.stringify({ ok: true }))
@@ -826,7 +826,7 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
       baseUrl: fake.baseUrl,
       username: Redacted.make("student@example.com"),
       password: Redacted.make("s3cr3t! $pass"),
-      requestTimeoutMs: 80
+      requestTimeoutMs: 500
     })
 
     try {
@@ -1279,7 +1279,7 @@ describe("check_in HTML parser and client", () => {
           return true
         }
         if (mode === "timeout") {
-          await new Promise((resolve) => setTimeout(resolve, 250))
+          await new Promise((resolve) => setTimeout(resolve, 1000))
           if (!res.writableEnded) {
             res.writeHead(200, { "content-type": "text/html" })
             res.end(`<div class="g-ingreso ok"><div class="g-ingreso-titulo">OK</div></div>`)
@@ -1320,7 +1320,7 @@ describe("check_in HTML parser and client", () => {
       baseUrl: fake.baseUrl,
       username: Redacted.make("student@example.com"),
       password: Redacted.make("s3cr3t! $pass"),
-      requestTimeoutMs: 80
+      requestTimeoutMs: 500
     })
 
     try {
