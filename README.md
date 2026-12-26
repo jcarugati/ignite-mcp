@@ -202,7 +202,7 @@ If you want to run the server directly with a copied browser session instead of 
 ```bash
 npm run typecheck   # tsc --noEmit (strict, exactOptionalPropertyTypes, noUncheckedIndexedAccess)
 npm run build       # tsc -p tsconfig.build.json -> dist/
-npm test            # node --test test/*.test.ts (local fake gym, PGlite PostgreSQL, OAuth, HTTP, CLI and stdio)
+npm test            # builds dist/, then runs node --test test/*.test.ts (local fake gym, PGlite PostgreSQL, OAuth, HTTP, CLI and stdio)
 ```
 
 ## Stack
