@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import * as Schema from "effect/Schema"
 
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
 
