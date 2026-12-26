@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
+import { globSync, readFileSync } from "node:fs"
 import http from "node:http"
 import type { AddressInfo } from "node:net"
 import path from "node:path"
@@ -8,7 +9,10 @@ import { afterEach, beforeEach, describe, it, type TestContext } from "node:test
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
-import { Cause, Exit, ManagedRuntime, Redacted } from "effect"
+import * as Cause from "effect/Cause"
+import * as Exit from "effect/Exit"
+import * as ManagedRuntime from "effect/ManagedRuntime"
+import * as Redacted from "effect/Redacted"
 import docsEndpoint from "../api/docs.ts"
 import mcpEndpoint, { createMcpHttpHandler } from "../api/mcp.ts"
 import {
@@ -1167,9 +1171,18 @@ const runNode = (args: string[], env: NodeJS.ProcessEnv = {}) =>
     child.on("close", (code) => resolve({ code, stdout, stderr }))
   })
 
+it("imports single Effect modules, not the slow-loading barrels", () => {
+  const root = path.resolve(import.meta.dirname, "..")
+  const files = globSync("{src,api,test}/**/*.ts", { cwd: root })
+  assert.ok(files.length > 0)
+  for (const file of files) {
+    assert.doesNotMatch(readFileSync(path.join(root, file), "utf8"), /(?:from |import ?\(?)"effect(?:\/http)?"/, file)
+  }
+})
+
 describe("local CLI (dist/cli.js)", () => {
-  const cli = (args: string[], env?: NodeJS.ProcessEnv) =>
-    runNode([path.resolve(import.meta.dirname, "../dist/cli.js"), ...args], env)
+  const cliPath = path.resolve(import.meta.dirname, "../dist/cli.js")
+  const cli = (args: string[], env?: NodeJS.ProcessEnv) => runNode([cliPath, ...args], env)
 
   it("shows help without credentials and fails cleanly without auth", async () => {
     const help = await cli(["--help"])
@@ -1180,6 +1193,20 @@ describe("local CLI (dist/cli.js)", () => {
     assert.equal(missing.code, 1)
     assert.equal(missing.stdout, "")
     assert.match(missing.stderr, /Missing Ignite credentials/)
+  })
+
+  it("answers help and rejected arguments without loading the client", async () => {
+    const hook = `import { registerHooks } from "node:module"
+      registerHooks({ resolve(specifier, context, next) {
+        if (/client\\.js$|^effect\\/(Cause|Effect|Exit)$/.test(specifier)) throw new Error("Loaded " + specifier)
+        return next(specifier, context)
+      } })`
+    const run = (...args: string[]) =>
+      runNode(["--import", `data:text/javascript,${encodeURIComponent(hook)}`, cliPath, ...args])
+    assert.equal((await run("--help")).code, 0)
+    assert.match((await run("unknown")).stderr, /Invalid arguments/)
+    // A valid command does load the client, so the hook must stop it.
+    assert.match((await run("list_news")).stderr, /Unexpected internal error/)
   })
 
   it("runs all ten operations with environment auth and one JSON result each", async (t) => {
