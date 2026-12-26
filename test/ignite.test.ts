@@ -922,7 +922,10 @@ describe("check_in HTML parser and client", () => {
     })
 
     // A self-closing tag inside the card must not end it early.
-    assert.equal(parseCheckInHtml(`<div class="g-ingreso ok"><div/><div class="g-ingreso-titulo">OK</div></div>`)?.status, "ok")
+    assert.deepEqual(
+      parseCheckInHtml(`<div class="g-ingreso ok"><div/><div class="g-ingreso-titulo">OK</div></div>`),
+      { status: "ok", ok: true, title: "OK", detail: "" }
+    )
   })
 
   it("supports explicit code param, IGNITE_CHECKIN_CODE fallback, validation, and missing-both errors", async (t) => {
