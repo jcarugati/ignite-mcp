@@ -1,4 +1,5 @@
-const escape = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+export const escapeHtml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+  .replaceAll('"', "&quot;").replaceAll("'", "&#39;")
 
 export const page = (title: string, body: string, status = 200) => new Response(`<!doctype html>
 <html lang="en">
@@ -31,7 +32,7 @@ export function loginPage(csrf: string, client: string | undefined, callback: st
   const title = client ? "Link your Ignite account" : "Disconnect your account"
   return page(title, `
     ${client
-      ? `<p><strong>${escape(client)}</strong> (${escape(callback)}) will be able to read your bookings, schedule, credits, payment summary, notifications and news, and book or cancel classes on your behalf.</p>
+      ? `<p><strong>${escapeHtml(client)}</strong> (${escapeHtml(callback)}) will be able to read your bookings, schedule, credits, payment summary, notifications and news, and book or cancel classes on your behalf.</p>
          <p>Approve each change separately in your client. Linking replaces its previous access for this login.</p>`
       : "<p>Sign in to revoke all linked clients for this Gimnasys login. Existing bookings stay unchanged.</p>"}
     <aside>This independent service receives your password and sends it to Gimnasys to verify your own account. Only continue if you trust this operator. Your password is never saved.${client ? " The encrypted session allows access for up to one hour." : ""}</aside>

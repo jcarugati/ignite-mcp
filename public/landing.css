@@ -270,7 +270,6 @@ h1 em { display: block; word-spacing: .07em }
 .box, .warn, pre { background: var(--panel); border-radius: .5em; padding: 1em }
 .warn { border-left: .25em solid var(--orange) }
 pre, .table-wrap { overflow-x: auto }
-pre code { color: inherit }
 table { width: 100%; border-collapse: collapse; text-align: left; min-width: 58rem; overflow-wrap: normal; font-size: .94rem }
 th, td { vertical-align: top; padding: .85em; border-bottom: 1px solid #ffffff24 }
 th, td:first-child, .badge { white-space: nowrap }

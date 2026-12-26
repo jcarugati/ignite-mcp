@@ -1,6 +1,6 @@
 import { classAttrPattern, stripTags } from "./news.ts"
 
-export type CheckInStatus = "ok" | "aviso" | "rechazado" | "unknown"
+type CheckInStatus = "ok" | "aviso" | "rechazado" | "unknown"
 
 export interface CheckInResult {
   readonly status: CheckInStatus

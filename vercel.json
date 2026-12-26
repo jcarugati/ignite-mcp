@@ -1,6 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "npm run typecheck && npm run build",
+  "buildCommand": "npm run typecheck",
   "outputDirectory": "public",
   "rewrites": [
     { "source": "/.well-known/oauth-protected-resource", "destination": "/api/resource" },

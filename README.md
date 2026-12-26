@@ -72,14 +72,12 @@ The table shows private and stdio inputs. Member writes also require explicit co
 ## Install
 
 1. **Prerequisites**: Node.js 24+ (tested with Node.js 24 and 26) and npm.
-2. **Clone, install, build, and test**:
+2. **Clone, install, and build**:
    ```bash
    git clone https://github.com/jcarugati/ignite-mcp.git
    cd ignite-mcp
    npm ci
    npm run build
-   npm run typecheck
-   npm test
    ```
 
 ## Local CLI for agents without MCP
@@ -115,6 +113,7 @@ A completed command prints one JSON value to stdout and exits 0. Check `confirme
 | `IGNITE_USERNAME` | Yes (login mode) | Ignite Barbell account username. |
 | `IGNITE_PASSWORD` | Yes (login mode) | Ignite Barbell account password. |
 | `IGNITE_SESSION_COOKIE` | Alternative to user/pass | Full `Cookie` header value (`gs_ignite=<value>`) used directly without calling `/login`. |
+| `MCP_AUTH_TOKEN` | Yes (Vercel `/api/mcp`) | High-entropy Bearer token (`openssl rand -hex 32`). `/api/mcp` fails closed with HTTP `500` if unset. Requests without a matching `Authorization: Bearer <token>` receive HTTP `401`. |
 | `IGNITE_CHECKIN_CODE` | Required for CLI `check_in`, optional for MCP | Gym entrance QR check-in code. MCP uses it when `code` is omitted. Treat as sensitive (never commit real values). |
 | `IGNITE_BASE_URL` | No | Overrides `https://gimnasys.com/ignite` (mainly for local testing). |
 
@@ -144,12 +143,8 @@ The repository includes a stateless Streamable HTTP endpoint at `api/mcp.ts` for
 - **Private legacy URL — `/api/mcp`** serves only the operator account behind `MCP_AUTH_TOKEN`. Keep this token private. Do not give it to members. The shared handler never reads these settings. For a member-only deployment omit all private variables and leave this path disabled.
 - **Public docs endpoints**: `GET /` and `GET /docs` serve a Spanish introduction, an animated chat demo and the setup reference. The demo illustrates booking, cancellation and check-in with sample data. It never contacts the gym and does not require a messaging account. The page assets live in `public/`. Use `Accept: application/json` or `?format=json` for the machine-readable docs. Both formats use a valid `LINK_ORIGIN` for member links, even on deployment aliases. `GET /openapi.json` serves [`docs/openapi.json`](docs/openapi.json).
 
-1. **Import the repository** in Vercel (Node.js 24+/26 runtime; `vercel.json` runs `npm run typecheck && npm run build`).
-2. **Set sensitive environment variables** only for the private deployment:
-   - `IGNITE_USERNAME` — Ignite Barbell username
-   - `IGNITE_PASSWORD` — Ignite Barbell password
-   - `MCP_AUTH_TOKEN` — high-entropy Bearer token required by `/api/mcp` (fails closed with HTTP `500` if unset; requests without a matching `Authorization: Bearer <token>` receive HTTP `401`)
-   - `IGNITE_CHECKIN_CODE` *(optional)* — default gym entrance QR check-in code used by `check_in` when `code` is omitted (configure as sensitive; placeholder only in docs)
+1. **Import the repository** in Vercel (Node.js 24+/26 runtime; `vercel.json` runs `npm run typecheck`).
+2. **Set sensitive environment variables** only for the private deployment: `IGNITE_USERNAME`, `IGNITE_PASSWORD`, `MCP_AUTH_TOKEN` and optionally `IGNITE_CHECKIN_CODE` ([details](#environment-variables)).
 3. **Session behavior**: warm instances keep the in-memory `gs_ignite` cookie at module scope and reuse it across requests; cold starts re-login automatically.
 
 ### Remote MCP client configuration (Streamable HTTP)

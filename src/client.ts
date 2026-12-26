@@ -14,21 +14,21 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest"
 import type * as HttpClientResponse from "effect/http/HttpClientResponse"
 import { type CheckInResult, parseCheckInHtml } from "./checkin.ts"
 import { type NewsItem, isLoginFormHtml, parseNewsHtml } from "./news.ts"
-import { decodeDateRange, decodeIsoDate, decodeNonEmptyCode, decodePositiveInt } from "./validation.ts"
+import { isValidIsoDate } from "./validation.ts"
 
 export const DEFAULT_BASE_URL = "https://gimnasys.com/ignite"
 export const SESSION_COOKIE_NAME = "gs_ignite"
-export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 
-export class IgniteConfigError extends Schema.TaggedError<IgniteConfigError>()("IgniteConfigError", {
+class IgniteConfigError extends Schema.TaggedError<IgniteConfigError>()("IgniteConfigError", {
   message: Schema.String
 }) {}
 
-export class IgniteValidationError extends Schema.TaggedError<IgniteValidationError>()("IgniteValidationError", {
+class IgniteValidationError extends Schema.TaggedError<IgniteValidationError>()("IgniteValidationError", {
   message: Schema.String
 }) {}
 
-export class IgniteAuthError extends Schema.TaggedError<IgniteAuthError>()("IgniteAuthError", {
+class IgniteAuthError extends Schema.TaggedError<IgniteAuthError>()("IgniteAuthError", {
   message: Schema.String
 }) {}
 
@@ -42,7 +42,7 @@ export type IgniteClientError =
   | IgniteAuthError
   | IgniteApiError
 
-export interface WriteResult {
+interface WriteResult {
   readonly confirmed: boolean
   readonly response: unknown
   readonly bookings: unknown
@@ -79,16 +79,15 @@ type SessionState =
   | { readonly mode: "cookie"; readonly generation: number; readonly cookie: Redacted.Redacted<string> }
   | { readonly mode: "login"; readonly generation: number; readonly authenticated: boolean }
 
-type FetchAttempt =
-  | { readonly _tag: "ok"; readonly data: unknown }
-  | { readonly _tag: "expired"; readonly reason: "redirect" }
+type FetchAttempt<A> =
+  | { readonly _tag: "ok"; readonly data: A }
+  | { readonly _tag: "expired"; readonly reason: "session" }
   | { readonly _tag: "expired"; readonly reason: "non-json"; readonly contentType: string }
   | { readonly _tag: "expired"; readonly reason: "invalid-json" }
 
 type PostAttempt =
   | { readonly _tag: "ok"; readonly response: unknown }
   | { readonly _tag: "expired" }
-  | { readonly _tag: "rejected"; readonly message: string }
   | { readonly _tag: "ambiguous"; readonly response: unknown; readonly error: string }
 
 const isJsonContentType = (contentType: string | undefined): boolean =>
@@ -97,26 +96,13 @@ const isJsonContentType = (contentType: string | undefined): boolean =>
 const isHtmlContentType = (contentType: string | undefined): boolean =>
   contentType !== undefined && /^text\/html(?:\s*;|$)/i.test(contentType.trim())
 
+export const codeForms = (code: string) =>
+  [...new Set([encodeURIComponent(code), new URLSearchParams({ c: code }).toString().slice(2), code])]
+
 const redactCheckInCode = (text: string, code: string): string => {
-  const encoded = encodeURIComponent(code)
-  const formEncoded = new URLSearchParams({ c: code }).toString().slice(2)
   let out = text
-  for (
-    const needle of new Set([
-      `?c=${encoded}`,
-      `?c=${formEncoded}`,
-      `?c=${code}`,
-      `c=${encoded}`,
-      `c=${formEncoded}`,
-      `c=${code}`,
-      encoded,
-      formEncoded,
-      code
-    ])
-  ) {
-    if (needle.length > 0) {
-      out = out.replaceAll(needle, "[REDACTED]")
-    }
+  for (const prefix of ["?c=", "c=", ""]) {
+    for (const form of codeForms(code)) out = out.replaceAll(prefix + form, "[REDACTED]")
   }
   return out
 }
@@ -212,6 +198,9 @@ const extractBookingIds = (bookings: unknown): ReadonlySet<number> | undefined =
   }
   return ids
 }
+
+const ambiguous = (error: string, response: unknown = null) =>
+  ({ _tag: "ambiguous", response, error: `${error}; did not retry.` }) as const
 
 const confirmBooked = (
   beforeIds: ReadonlySet<number> | undefined,
@@ -329,14 +318,11 @@ export class IgniteClient extends Context.Service<IgniteClient, {
               yield* Ref.set(cookiesRef, [])
 
               const getRes = yield* loginHttp.execute(HttpClientRequest.get("/login")).pipe(
-                Effect.timeoutOption(requestTimeoutMs),
                 Effect.mapError(() => new IgniteAuthError({ message: "Network error while loading login page." })),
-                Effect.flatMap(
-                  Option.match({
-                    onNone: () => Effect.fail(new IgniteAuthError({ message: "Timed out while loading login page." })),
-                    onSome: Effect.succeed
-                  })
-                )
+                Effect.timeoutOrElse({
+                  duration: requestTimeoutMs,
+                  orElse: () => Effect.fail(new IgniteAuthError({ message: "Timed out while loading login page." }))
+                })
               )
               yield* drainBody(getRes)
               if (getRes.status >= 400) {
@@ -352,14 +338,11 @@ export class IgniteClient extends Context.Service<IgniteClient, {
                 })
               )
               const postRes = yield* loginHttp.execute(postReq).pipe(
-                Effect.timeoutOption(requestTimeoutMs),
                 Effect.mapError(() => new IgniteAuthError({ message: "Network error while submitting login form." })),
-                Effect.flatMap(
-                  Option.match({
-                    onNone: () => Effect.fail(new IgniteAuthError({ message: "Timed out while submitting login form." })),
-                    onSome: Effect.succeed
-                  })
-                )
+                Effect.timeoutOrElse({
+                  duration: requestTimeoutMs,
+                  orElse: () => Effect.fail(new IgniteAuthError({ message: "Timed out while submitting login form." }))
+                })
               )
               yield* drainBody(postRes)
 
@@ -420,88 +403,70 @@ export class IgniteClient extends Context.Service<IgniteClient, {
           return denied
         }
 
+        // Resolves to undefined when the session has expired.
         const sendGetOnce = (
           state: SessionState,
           path: string,
-          urlParams?: Record<string, string>
-        ): Effect.Effect<FetchAttempt, IgniteApiError> =>
+          accept: string,
+          urlParams: Record<string, string | Redacted.Redacted<string>> = {}
+        ): Effect.Effect<HttpClientResponse.HttpClientResponse | undefined, IgniteApiError> =>
           Effect.gen(function*() {
-            let req = HttpClientRequest.get(path).pipe(HttpClientRequest.acceptJson)
-            if (urlParams !== undefined) {
-              req = HttpClientRequest.setUrlParams(req, urlParams)
-            }
+            let req = HttpClientRequest.get(path).pipe(
+              HttpClientRequest.setHeader("accept", accept),
+              HttpClientRequest.setUrlParams(urlParams)
+            )
             if (state.mode === "cookie") {
               req = HttpClientRequest.setHeader(req, "cookie", Redacted.value(state.cookie))
             }
 
             const client = state.mode === "cookie" ? baseHttp : loginHttp
             const res = yield* client.execute(req).pipe(
-              Effect.timeoutOption(requestTimeoutMs),
               Effect.mapError(() => new IgniteApiError({ message: `Network error while requesting ${path}.` })),
-              Effect.flatMap(
-                Option.match({
-                  onNone: () => Effect.fail(new IgniteApiError({ message: `Timed out while requesting ${path}.` })),
-                  onSome: Effect.succeed
-                })
-              )
+              Effect.timeoutOrElse({
+                duration: requestTimeoutMs,
+                orElse: () => Effect.fail(new IgniteApiError({ message: `Timed out while requesting ${path}.` }))
+              })
             )
 
             if (expired(res)) {
               yield* drainBody(res)
-              return { _tag: "expired", reason: "redirect" } as const
+              return undefined
             }
-
             if (res.status < 200 || res.status >= 300) {
               yield* drainBody(res)
               return yield* new IgniteApiError({
                 message: `Unexpected HTTP ${res.status} from ${path}.`
               })
             }
-
-            const contentType = res.headers["content-type"]
-            if (!isJsonContentType(contentType)) {
-              config.linked?.onExpiry()
-              yield* drainBody(res)
-              return {
-                _tag: "expired",
-                reason: "non-json",
-                contentType: contentType ?? "missing"
-              } as const
-            }
-
-            const text = yield* res.text.pipe(
-              Effect.timeoutOption(requestTimeoutMs),
-              Effect.mapError(() => new IgniteApiError({ message: `Failed to read response body from ${path}.` })),
-              Effect.flatMap(
-                Option.match({
-                  onNone: () => Effect.fail(new IgniteApiError({ message: `Timed out reading response from ${path}.` })),
-                  onSome: Effect.succeed
-                })
-              )
-            )
-            try {
-              return { _tag: "ok", data: JSON.parse(text) as unknown } as const
-            } catch {
-              return { _tag: "expired", reason: "invalid-json" } as const
-            }
+            return res
           })
 
-        const getJson = Effect.fn("IgniteClient.getJson")(function*(
+        const readText = (res: HttpClientResponse.HttpClientResponse, path: string) =>
+          res.text.pipe(
+            Effect.mapError(() => new IgniteApiError({ message: `Failed to read response body from ${path}.` })),
+            Effect.timeoutOrElse({
+              duration: requestTimeoutMs,
+              orElse: () => Effect.fail(new IgniteApiError({ message: `Timed out reading response from ${path}.` }))
+            })
+          )
+
+        // Logs in again and repeats a read at most once.
+        const readWithRelogin = Effect.fnUntraced(function*<A>(
           path: string,
-          urlParams?: Record<string, string>
-        ): Effect.fn.Return<unknown, IgniteAuthError | IgniteApiError> {
+          send: (state: SessionState) => Effect.Effect<FetchAttempt<A>, IgniteApiError>
+        ): Effect.fn.Return<A, IgniteAuthError | IgniteApiError> {
           let state = yield* Ref.get(sessionRef)
           if (state.mode === "login" && !state.authenticated) {
             state = yield* performLogin(state.generation)
           }
 
-          const first = yield* sendGetOnce(state, path, urlParams)
+          const first = yield* send(state)
           if (first._tag === "ok") {
             return first.data
           }
 
           if (!hasCredentials) {
-            if (first.reason === "redirect") {
+            if (first.reason === "session") {
               return yield* new IgniteAuthError({
                 message: "Session expired; copy a fresh IGNITE_SESSION_COOKIE from your browser."
               })
@@ -517,11 +482,11 @@ export class IgniteClient extends Context.Service<IgniteClient, {
           }
 
           const refreshedState = yield* performLogin(state.generation)
-          const second = yield* sendGetOnce(refreshedState, path, urlParams)
+          const second = yield* send(refreshedState)
           if (second._tag === "ok") {
             return second.data
           }
-          if (second.reason === "redirect") {
+          if (second.reason === "session") {
             return yield* new IgniteAuthError({
               message: `Session expired on ${path} after re-login.`
             })
@@ -536,112 +501,62 @@ export class IgniteClient extends Context.Service<IgniteClient, {
           })
         })
 
-        const sendHtmlOnce = (
-          state: SessionState,
+        const getJson = Effect.fn("IgniteClient.getJson")((path: string, urlParams?: Record<string, string>) =>
+          readWithRelogin(path, (state) =>
+            Effect.gen(function*(): Effect.fn.Return<FetchAttempt<unknown>, IgniteApiError> {
+              const res = yield* sendGetOnce(state, path, "application/json", urlParams)
+              if (res === undefined) return { _tag: "expired", reason: "session" }
+
+              const contentType = res.headers["content-type"]
+              if (!isJsonContentType(contentType)) {
+                config.linked?.onExpiry()
+                yield* drainBody(res)
+                return { _tag: "expired", reason: "non-json", contentType: contentType ?? "missing" }
+              }
+
+              const text = yield* readText(res, path)
+              try {
+                return { _tag: "ok", data: JSON.parse(text) as unknown }
+              } catch {
+                return { _tag: "expired", reason: "invalid-json" }
+              }
+            })))
+
+        const getHtml = Effect.fn("IgniteClient.getHtml")((
           path: string,
           urlParams?: Record<string, string | Redacted.Redacted<string>>,
           isExpectedHtml?: (html: string) => boolean
-        ): Effect.Effect<
-          | { readonly _tag: "ok"; readonly html: string }
-          | { readonly _tag: "expired"; readonly reason: "redirect" | "login-page" },
-          IgniteApiError
-        > =>
-          Effect.gen(function*() {
-            let req = HttpClientRequest.get(path).pipe(HttpClientRequest.setHeader("accept", "text/html"))
-            if (urlParams !== undefined) {
-              req = HttpClientRequest.setUrlParams(req, urlParams)
-            }
-            if (state.mode === "cookie") {
-              req = HttpClientRequest.setHeader(req, "cookie", Redacted.value(state.cookie))
-            }
+        ) =>
+          readWithRelogin(path, (state) =>
+            // Check-in uses this path: only a login response may be repeated.
+            Effect.gen(function*(): Effect.fn.Return<
+              Exclude<FetchAttempt<string>, { readonly reason: "non-json" | "invalid-json" }>,
+              IgniteApiError
+            > {
+              const res = yield* sendGetOnce(state, path, "text/html", urlParams)
+              if (res === undefined) return { _tag: "expired", reason: "session" }
 
-            const client = state.mode === "cookie" ? baseHttp : loginHttp
-            const res = yield* client.execute(req).pipe(
-              Effect.timeoutOption(requestTimeoutMs),
-              Effect.mapError(() => new IgniteApiError({ message: `Network error while requesting ${path}.` })),
-              Effect.flatMap(
-                Option.match({
-                  onNone: () => Effect.fail(new IgniteApiError({ message: `Timed out while requesting ${path}.` })),
-                  onSome: Effect.succeed
+              const contentType = res.headers["content-type"]
+              if (!isHtmlContentType(contentType)) {
+                yield* drainBody(res)
+                return yield* new IgniteApiError({
+                  message: `Expected HTML response from ${path}, got ${contentType ?? "missing"}.`
                 })
-              )
-            )
+              }
 
-            if (expired(res)) {
-              yield* drainBody(res)
-              return { _tag: "expired", reason: "redirect" } as const
-            }
-
-            if (res.status < 200 || res.status >= 300) {
-              yield* drainBody(res)
-              return yield* new IgniteApiError({
-                message: `Unexpected HTTP ${res.status} from ${path}.`
-              })
-            }
-
-            const contentType = res.headers["content-type"]
-            if (!isHtmlContentType(contentType)) {
-              yield* drainBody(res)
-              return yield* new IgniteApiError({
-                message: `Expected HTML response from ${path}, got ${contentType ?? "missing"}.`
-              })
-            }
-
-            const html = yield* res.text.pipe(
-              Effect.timeoutOption(requestTimeoutMs),
-              Effect.mapError(() => new IgniteApiError({ message: `Failed to read response body from ${path}.` })),
-              Effect.flatMap(
-                Option.match({
-                  onNone: () => Effect.fail(new IgniteApiError({ message: `Timed out reading response from ${path}.` })),
-                  onSome: Effect.succeed
-                })
-              )
-            )
-
-            if (isExpectedHtml?.(html) !== true && isLoginFormHtml(html)) {
-              config.linked?.onExpiry()
-              return { _tag: "expired", reason: "login-page" } as const
-            }
-
-            return { _tag: "ok", html } as const
-          })
-
-        const getHtml = Effect.fn("IgniteClient.getHtml")(function*(
-          path: string,
-          urlParams?: Record<string, string | Redacted.Redacted<string>>,
-          isExpectedHtml?: (html: string) => boolean
-        ): Effect.fn.Return<string, IgniteAuthError | IgniteApiError> {
-          let state = yield* Ref.get(sessionRef)
-          if (state.mode === "login" && !state.authenticated) {
-            state = yield* performLogin(state.generation)
-          }
-
-          const first = yield* sendHtmlOnce(state, path, urlParams, isExpectedHtml)
-          if (first._tag === "ok") {
-            return first.html
-          }
-
-          if (!hasCredentials) {
-            return yield* new IgniteAuthError({
-              message: "Session expired; copy a fresh IGNITE_SESSION_COOKIE from your browser."
-            })
-          }
-
-          const refreshedState = yield* performLogin(state.generation)
-          const second = yield* sendHtmlOnce(refreshedState, path, urlParams, isExpectedHtml)
-          if (second._tag === "ok") {
-            return second.html
-          }
-          return yield* new IgniteAuthError({
-            message: `Session expired on ${path} after re-login.`
-          })
-        })
+              const html = yield* readText(res, path)
+              if (isExpectedHtml?.(html) !== true && isLoginFormHtml(html)) {
+                config.linked?.onExpiry()
+                return { _tag: "expired", reason: "session" }
+              }
+              return { _tag: "ok", data: html }
+            })))
 
         const sendPostOnce = (
           state: SessionState,
           path: string,
           body: Record<string, number>
-        ): Effect.Effect<PostAttempt> =>
+        ): Effect.Effect<PostAttempt, IgniteApiError> =>
           Effect.gen(function*() {
             let req = HttpClientRequest.post(path).pipe(
               HttpClientRequest.acceptJson,
@@ -652,57 +567,21 @@ export class IgniteClient extends Context.Service<IgniteClient, {
             }
 
             const client = state.mode === "cookie" ? baseHttp : loginHttp
-            const executed = yield* client.execute(req).pipe(
-              Effect.timeoutOption(requestTimeoutMs),
-              Effect.match({
-                onFailure: () => ({ _tag: "network-error" as const }),
-                onSuccess: (maybeRes) =>
-                  Option.isSome(maybeRes)
-                    ? { _tag: "response" as const, res: maybeRes.value }
-                    : { _tag: "timeout" as const }
-              })
-            )
+            // Outer None: the request failed. Inner None: it timed out.
+            const executed = yield* client.execute(req).pipe(Effect.timeoutOption(requestTimeoutMs), Effect.option)
+            if (Option.isNone(executed)) return ambiguous(`Network error on POST ${path}`)
+            if (Option.isNone(executed.value)) return ambiguous(`POST ${path} timed out`)
 
-            if (executed._tag === "timeout") {
-              return {
-                _tag: "ambiguous",
-                response: null,
-                error: `POST ${path} timed out; did not retry.`
-              } as const
-            }
-            if (executed._tag === "network-error") {
-              return {
-                _tag: "ambiguous",
-                response: null,
-                error: `Network error on POST ${path}; did not retry.`
-              } as const
-            }
-
-            const res = executed.res
+            const res = executed.value.value
             if (expired(res)) {
               yield* drainBody(res)
               return { _tag: "expired" } as const
             }
 
-            const bodyRead = yield* res.text.pipe(
-              Effect.timeoutOption(requestTimeoutMs),
-              Effect.match({
-                onFailure: () => ({ _tag: "error" as const }),
-                onSuccess: (maybeText) =>
-                  Option.isSome(maybeText)
-                    ? { _tag: "ok" as const, text: maybeText.value }
-                    : { _tag: "timeout" as const }
-              })
-            )
-            if (bodyRead._tag !== "ok") {
-              return {
-                _tag: "ambiguous",
-                response: null,
-                error: `Failed to read response body from POST ${path}; did not retry.`
-              } as const
-            }
+            const bodyRead = yield* res.text.pipe(Effect.timeout(requestTimeoutMs), Effect.option)
+            if (Option.isNone(bodyRead)) return ambiguous(`Failed to read response body from POST ${path}`)
 
-            const text = bodyRead.text
+            const text = bodyRead.value
             const contentType = res.headers["content-type"]
 
             if (res.status >= 200 && res.status < 300) {
@@ -711,61 +590,33 @@ export class IgniteClient extends Context.Service<IgniteClient, {
               }
               if (!isJsonContentType(contentType)) {
                 if (isLoginFormHtml(text)) config.linked?.onExpiry()
-                return {
-                  _tag: "ambiguous",
-                  response: null,
-                  error: `Ambiguous non-JSON response (${contentType ?? "missing"}) from POST ${path}; did not retry.`
-                } as const
+                return ambiguous(`Ambiguous non-JSON response (${contentType ?? "missing"}) from POST ${path}`)
               }
               try {
                 return { _tag: "ok", response: JSON.parse(text) as unknown } as const
               } catch {
-                return {
-                  _tag: "ambiguous",
-                  response: null,
-                  error: `Ambiguous invalid JSON response from POST ${path}; did not retry.`
-                } as const
+                return ambiguous(`Ambiguous invalid JSON response from POST ${path}`)
               }
             }
+            if (res.status < 400) return ambiguous(`Unexpected HTTP ${res.status} from POST ${path}`)
 
+            const parsed = tryParseJsonBody(text, contentType)
+            const apiError = extractJsonErrorField(parsed)
             if (res.status >= 500) {
-              const parsed = tryParseJsonBody(text, contentType)
-              const apiError = extractJsonErrorField(parsed)
-              return {
-                _tag: "ambiguous",
-                response: parsed,
-                error: apiError !== undefined
-                  ? `Server returned HTTP ${res.status} from POST ${path} (${apiError}); did not retry.`
-                  : `Server returned HTTP ${res.status} from POST ${path}; did not retry.`
-              } as const
+              return ambiguous(
+                `Server returned HTTP ${res.status} from POST ${path}${apiError !== undefined ? ` (${apiError})` : ""}`,
+                parsed
+              )
             }
-
-            if (res.status >= 400) {
-              const parsed = tryParseJsonBody(text, contentType)
-              const apiError = extractJsonErrorField(parsed)
-              return {
-                _tag: "rejected",
-                message: apiError !== undefined
-                  ? `POST ${path} failed (HTTP ${res.status}): ${apiError}`
-                  : `POST ${path} failed (HTTP ${res.status}).`
-              } as const
-            }
-
-            return {
-              _tag: "ambiguous",
-              response: null,
-              error: `Unexpected HTTP ${res.status} from POST ${path}; did not retry.`
-            } as const
+            return yield* new IgniteApiError({
+              message: `POST ${path} failed (HTTP ${res.status})${apiError !== undefined ? `: ${apiError}` : "."}`
+            })
           })
 
         const postBookingChange = Effect.fn("IgniteClient.postBookingChange")(function*(
           path: "/api/reservar" | "/api/cancelar",
           body: Record<string, number>,
-          confirm: (
-            beforeIds: ReadonlySet<number> | undefined,
-            afterBookings: unknown,
-            postResponse: unknown
-          ) => boolean
+          confirm: typeof confirmBooked
         ): Effect.fn.Return<WriteResult, IgniteAuthError | IgniteApiError> {
           // Snapshot current bookings before mutating so post-POST confirmation can detect the exact change.
           const beforeBookings = yield* getJson("/api/mis-turnos")
@@ -794,10 +645,6 @@ export class IgniteClient extends Context.Service<IgniteClient, {
             }
           }
 
-          if (outcome._tag === "rejected") {
-            return yield* new IgniteApiError({ message: outcome.message })
-          }
-
           const confirmedCheck = yield* getJson("/api/mis-turnos").pipe(
             Effect.match({
               onFailure: (error) => ({ _tag: "failed" as const, message: error.message }),
@@ -819,37 +666,33 @@ export class IgniteClient extends Context.Service<IgniteClient, {
           }
 
           const bookings = confirmedCheck.bookings
-          if (outcome._tag === "ambiguous") {
-            return {
-              confirmed: confirm(beforeIds, bookings, outcome.response),
-              response: outcome.response,
-              bookings,
-              ambiguous: true,
-              error: config.linked ? "Uncertain result. Inspect bookings before retrying." : outcome.error
-            }
-          }
-
-          return {
+          const result = {
             confirmed: confirm(beforeIds, bookings, outcome.response),
             response: outcome.response,
             bookings
+          }
+          if (outcome._tag === "ok") return result
+          return {
+            ...result,
+            ambiguous: true,
+            error: config.linked ? "Uncertain result. Inspect bookings before retrying." : outcome.error
           }
         })
 
         const listMyBookings = getJson("/api/mis-turnos")
 
         const getAvailability = Effect.fn("IgniteClient.getAvailability")(function*(start: string, end: string) {
-          const range = yield* decodeDateRange({ start, end }).pipe(
-            Effect.mapError((error) => new IgniteValidationError({ message: error.message }))
-          )
-          return yield* getJson("/api/disponibilidad", { inicio: range.start, fin: range.end })
+          if (!isValidIsoDate(start) || !isValidIsoDate(end) || end < start) {
+            return yield* new IgniteValidationError({ message: "Use valid YYYY-MM-DD dates, with end on or after start." })
+          }
+          return yield* getJson("/api/disponibilidad", { inicio: start, fin: end })
         })
 
         const listSchedule = Effect.fn("IgniteClient.listSchedule")(function*(date: string) {
-          const validDate = yield* decodeIsoDate(date).pipe(
-            Effect.mapError((error) => new IgniteValidationError({ message: error.message }))
-          )
-          return yield* getJson("/api/horarios", { fecha: validDate })
+          if (!isValidIsoDate(date)) {
+            return yield* new IgniteValidationError({ message: "Use a valid YYYY-MM-DD date." })
+          }
+          return yield* getJson("/api/horarios", { fecha: date })
         })
 
         const getMakeupCredits = getJson("/api/turnos-a-favor")
@@ -860,40 +703,34 @@ export class IgniteClient extends Context.Service<IgniteClient, {
         )
 
         const bookSlot = Effect.fn("IgniteClient.bookSlot")(function*(idTurnoDisponibilidad: number) {
-          const id = yield* decodePositiveInt(idTurnoDisponibilidad).pipe(
-            Effect.mapError(() =>
-              new IgniteValidationError({ message: "idTurnoDisponibilidad must be a positive integer." })
-            )
-          )
+          if (!isPositiveSafeInt(idTurnoDisponibilidad)) {
+            return yield* new IgniteValidationError({ message: "idTurnoDisponibilidad must be a positive integer." })
+          }
           return yield* postBookingChange(
             "/api/reservar",
-            { idTurnoDisponibilidad: id },
-            (beforeIds, bookings, response) => confirmBooked(beforeIds, bookings, response)
+            { idTurnoDisponibilidad },
+            confirmBooked
           )
         })
 
         const cancelBooking = Effect.fn("IgniteClient.cancelBooking")(function*(idReservaTurno: number) {
-          const id = yield* decodePositiveInt(idReservaTurno).pipe(
-            Effect.mapError(() =>
-              new IgniteValidationError({ message: "idReservaTurno must be a positive integer." })
-            )
-          )
+          if (!isPositiveSafeInt(idReservaTurno)) {
+            return yield* new IgniteValidationError({ message: "idReservaTurno must be a positive integer." })
+          }
           return yield* postBookingChange(
             "/api/cancelar",
-            { idReservaTurno: id },
-            (beforeIds, bookings) => confirmCancelled(beforeIds, bookings, id)
+            { idReservaTurno },
+            (beforeIds, bookings) => confirmCancelled(beforeIds, bookings, idReservaTurno)
           )
         })
 
         const checkIn = Effect.fn("IgniteClient.checkIn")(function*(code?: string) {
           let resolvedCode: Redacted.Redacted<string>
           if (code !== undefined) {
-            const validCode = yield* decodeNonEmptyCode(code).pipe(
-              Effect.mapError(() =>
-                new IgniteValidationError({ message: "code must be a non-empty string." })
-              )
-            )
-            resolvedCode = Redacted.make(validCode.trim())
+            if (code.trim().length === 0) {
+              return yield* new IgniteValidationError({ message: "code must be a non-empty string." })
+            }
+            resolvedCode = Redacted.make(code.trim())
           } else if (defaultCheckInCode !== undefined) {
             resolvedCode = defaultCheckInCode
           } else {

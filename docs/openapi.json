@@ -3,7 +3,7 @@
   "info": {
     "title": "Gimnasys / Ignite Barbell • API interna de consulta",
     "version": "0.4.0",
-    "description": "Especificación no oficial del inicio de sesión, las consultas de turnos, pagos, avisos y noticias del panel de alumnos de Ignite Barbell, más dos operaciones que cambian turnos. Verificación: 6 de diciembre de 2026. Los esquemas describen lo observado en el frontend y en pruebas de solo lectura. Los POST de reserva y cancelación no se ejecutaron. No incluye pagos, cambios de perfil ni funciones de administración. Se agregó la página de asistencia el 7 de diciembre de 2026; el flujo de registro no se probó."
+    "description": "Especificación no oficial del inicio de sesión, las consultas de turnos, pagos, avisos y noticias del panel de alumnos de Ignite Barbell, más dos operaciones que cambian turnos. Verificación: 6 de diciembre de 2026. Las rutas /api/ se identificaron en el JavaScript público de Gimnasys. Los esquemas describen lo observado en el frontend y en pruebas de solo lectura. Los POST de reserva y cancelación no se ejecutaron. No incluye pagos, cambios de perfil ni funciones de administración. Se agregó la página de asistencia el 7 de diciembre de 2026; el flujo de registro no se probó."
   },
   "servers": [
     {
@@ -108,8 +108,6 @@
           "Turnos"
         ],
         "x-evidencia": {
-          "frontend": "Identificado en el JavaScript público de Gimnasys.",
-          "sinSesion": "HTTP 302 a /ignite/login observado.",
           "conSesion": "La interfaz mostró los turnos. El cuerpo JSON no se capturó directamente."
         },
         "responses": {
@@ -167,8 +165,6 @@
           }
         ],
         "x-evidencia": {
-          "frontend": "Identificado en el JavaScript público de Gimnasys.",
-          "sinSesion": "HTTP 302 a /ignite/login observado.",
           "conSesion": "No se capturó una respuesta autenticada; el esquema se infiere del código de la interfaz."
         },
         "responses": {
@@ -215,8 +211,6 @@
           }
         ],
         "x-evidencia": {
-          "frontend": "Identificado en el JavaScript público de Gimnasys.",
-          "sinSesion": "HTTP 302 a /ignite/login observado.",
           "conSesion": "No se capturó una respuesta autenticada; el esquema se infiere del código de la interfaz."
         },
         "responses": {
@@ -250,8 +244,6 @@
           "Turnos"
         ],
         "x-evidencia": {
-          "frontend": "Identificado en el JavaScript público de Gimnasys.",
-          "sinSesion": "HTTP 302 a /ignite/login observado.",
           "conSesion": "No se capturó una respuesta autenticada; el esquema se infiere del código de la interfaz."
         },
         "responses": {
@@ -282,8 +274,6 @@
           "Cuenta"
         ],
         "x-evidencia": {
-          "frontend": "Identificado en el JavaScript público de Gimnasys.",
-          "sinSesion": "HTTP 302 a /ignite/login observado.",
           "conSesion": "No se capturó una respuesta autenticada; el esquema se infiere del código de la interfaz."
         },
         "responses": {
@@ -315,8 +305,6 @@
           "Notificaciones"
         ],
         "x-evidencia": {
-          "frontend": "Identificado en el JavaScript público de Gimnasys.",
-          "sinSesion": "HTTP 302 a /ignite/login observado.",
           "conSesion": "HTTP 200 application/json verificado en prueba de solo lectura."
         },
         "responses": {
@@ -348,7 +336,6 @@
           "Notificaciones"
         ],
         "x-evidencia": {
-          "sinSesion": "HTTP 302 a /ignite/login observado.",
           "conSesion": "HTTP 200 text/html verificado en prueba de solo lectura (.news-hero y .news-card)."
         },
         "responses": {
@@ -494,7 +481,7 @@
   "components": {
     "responses": {
       "InicioDeSesion": {
-        "description": "Sin sesión válida: redirección al inicio de sesión, no una respuesta JSON.",
+        "description": "Sin sesión válida: redirección al inicio de sesión, no una respuesta JSON. Observada sin sesión en todas las rutas que usan esta respuesta.",
         "headers": {
           "Location": {
             "schema": {

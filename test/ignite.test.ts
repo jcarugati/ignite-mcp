@@ -1115,6 +1115,7 @@ describe("MCP server tools and input validation", () => {
     for (const [name, args] of [
       ["get_availability", { start: "2026-12-10", end: "2026-12-01" }],
       ["list_schedule", { date: "2026-02-30" }],
+      ["list_schedule", { date: "0026-12-01" }],
       ["list_schedule", { date: "2026/12/01" }],
       ["book_slot", { idTurnoDisponibilidad: 0 }],
       ["cancel_booking", { idReservaTurno: -3 }],
