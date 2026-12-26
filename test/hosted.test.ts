@@ -23,10 +23,12 @@ const params = {
 }
 const sessions = new Map<string, string>()
 const checkIns: string[] = []
+let requests = 0
 let posts = 0
 let logins = 0
 let gym = ""
 const fake = createServer(async (req, res) => {
+  requests++
   const url = new URL(req.url!, "http://localhost")
   if (url.pathname === "/ignite/login") {
     if (req.method === "GET") {
@@ -160,7 +162,9 @@ it("advertises the scoped challenge, authorization server and no static-token fa
   assert.deepEqual(discovery.code_challenge_methods_supported, ["S256"])
   assert.deepEqual(discovery.token_endpoint_auth_methods_supported, ["none"])
   const operator = randomBytes(32).toString("base64url")
+  process.env["MCP_AUTH_TOKEN"] = operator
   assert.equal((await instance()(mcp(operator))).status, 401)
+  delete process.env["MCP_AUTH_TOKEN"]
   assert.equal((await instance()(mcp("bad"))).status, 401)
   const privateHandler = createMcpHttpHandler({ getAuthToken: () => operator })
   assert.equal((await privateHandler(mcp(await login("outside")))).status, 401)
@@ -265,6 +269,11 @@ it("replaces grants safely, honors allowlist removal, revokes by client and disc
   assert.equal((await post("/api/revoke", { token: fresh, client_id: chat.client_id })).status, 200)
   assert.equal((await instance()(mcp(fresh))).status, 401)
   assert.equal((await instance()(mcp(second))).status, 200)
+  const wrong = await start("/api/disconnect")
+  assert.equal((await post("/api/authorize", {
+    csrf: wrong.csrf, decision: "approve", username: "renew", password: "wrong"
+  }, wrong.headers)).status, 400)
+  assert.equal((await instance()(mcp(second))).status, 200)
   const pending = await grant("renew")
   assert.equal((await sign("renew", "", "/api/disconnect")).status, 200)
   assert.equal((await instance()(mcp(second))).status, 401)
@@ -316,17 +325,20 @@ it("rejects expired consent, bad configuration and tampered ciphertext without c
   assert.throws(() => instance([{ ...extra, redirect_uri: "https://client.example/*" }]))
   assert.throws(() => instance([{ ...extra, redirect_uri: "http://client.example/callback" }]))
   assert.throws(() => instance([{ ...extra, client_id: chat.client_id }]))
+  const token = await login("tamper")
+  const before = requests
   const form = await start()
   await db.exec("UPDATE ignite_forms SET expires_at = now()")
   const expired = await post("/api/authorize", {
     csrf: form.csrf, decision: "approve", username: "expiredForm", password: "fake-expiredForm"
   }, form.headers)
   assert.equal(expired.status, 400)
-  const token = await login("tamper")
-  await db.exec("UPDATE ignite_links SET session_box = 'invalid'")
+  // Change only the tag at the end: the text would still decrypt if nothing checked it.
+  await db.exec("UPDATE ignite_links SET session_box = overlay(session_box placing 'AAAA' from length(session_box) - 7)")
   const res = await instance()(mcp(token, "list_my_bookings"))
   assert.equal(res.status, 503)
   assert.deepEqual(await res.json(), { error: "temporarily_unavailable" })
+  assert.equal(requests, before)
 })
 
 it("retains the authorized callback for OAuth 2.1 exchanges that omit redirect_uri", async () => {

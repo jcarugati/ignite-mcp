@@ -71,7 +71,7 @@ The table shows private and stdio inputs. Member writes also require explicit co
 
 ## Install
 
-1. **Prerequisites**: Node.js 24+ (tested with Node.js 26) and npm.
+1. **Prerequisites**: Node.js 24+ (tested with Node.js 24 and 26) and npm.
 2. **Clone, install, build, and test**:
    ```bash
    git clone https://github.com/jcarugati/ignite-mcp.git
@@ -202,7 +202,7 @@ If you want to run the server directly with a copied browser session instead of 
 ```bash
 npm run typecheck   # tsc --noEmit (strict, exactOptionalPropertyTypes, noUncheckedIndexedAccess)
 npm run build       # tsc -p tsconfig.build.json -> dist/
-npm test            # node --test test/*.test.ts (local fake gym, PGlite PostgreSQL, OAuth, HTTP, CLI and stdio)
+npm test            # builds dist/, then runs node --test test/*.test.ts (local fake gym, PGlite PostgreSQL, OAuth, HTTP, CLI and stdio)
 ```
 
 ## Stack
