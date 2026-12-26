@@ -20,15 +20,15 @@ export const DEFAULT_BASE_URL = "https://gimnasys.com/ignite"
 export const SESSION_COOKIE_NAME = "gs_ignite"
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 
-export class IgniteConfigError extends Schema.TaggedError<IgniteConfigError>()("IgniteConfigError", {
+class IgniteConfigError extends Schema.TaggedError<IgniteConfigError>()("IgniteConfigError", {
   message: Schema.String
 }) {}
 
-export class IgniteValidationError extends Schema.TaggedError<IgniteValidationError>()("IgniteValidationError", {
+class IgniteValidationError extends Schema.TaggedError<IgniteValidationError>()("IgniteValidationError", {
   message: Schema.String
 }) {}
 
-export class IgniteAuthError extends Schema.TaggedError<IgniteAuthError>()("IgniteAuthError", {
+class IgniteAuthError extends Schema.TaggedError<IgniteAuthError>()("IgniteAuthError", {
   message: Schema.String
 }) {}
 
@@ -42,7 +42,7 @@ export type IgniteClientError =
   | IgniteAuthError
   | IgniteApiError
 
-export interface WriteResult {
+interface WriteResult {
   readonly confirmed: boolean
   readonly response: unknown
   readonly bookings: unknown
