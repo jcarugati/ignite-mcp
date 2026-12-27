@@ -140,7 +140,6 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
     if (!session || !bearer) return unauthorized(!!header)
     let expired = false
     let attempted = false
-    let busy = false
     const raw = session.cookie.slice(session.cookie.indexOf("=") + 1)
     const secrets = [raw, decodeURIComponent(raw), encodeURIComponent(raw), bearer, "gs_ignite"]
     const codes = codeForms(session.entrance).filter(Boolean)
@@ -158,10 +157,7 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
             try: () => store.allowAttempt("booking", session.account, 1),
             catch: () => new IgniteApiError({ message: "Booking lock unavailable." })
           }),
-          free => {
-            busy = !free
-            return free ? Effect.asSome(book) : Effect.succeedNone
-          },
+          free => free ? Effect.asSome(book) : Effect.succeedNone,
           free => free ? Effect.ignore(Effect.tryPromise(() => store.clearAttempts("booking", session.account))) : Effect.void
         )
       }
@@ -186,9 +182,10 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
           if (reflectedSession && !attempted) return Effect.fail(new IgniteApiError({ message: "Sensitive upstream response." }))
           return Effect.succeed(redacted || reflectedSession ? JSON.parse(safe) as typeof value : value)
         }),
-        Effect.mapError(() => new IgniteApiError({
-          message: (expired ? "Relink your account." : busy ? BOOKING_BUSY : "Request failed.") +
-            (attempted ? " Verify any booking or attendance change before retrying." : "")
+        Effect.mapError(error => new IgniteApiError({
+          message: error.message === BOOKING_BUSY ? BOOKING_BUSY
+            : (expired ? "Relink your account." : "Request failed.") +
+              (attempted ? " Verify any booking or attendance change before retrying." : "")
         }))
       )), session.entrance ? "memberWithCheckIn" : "member")
       if (expired) {

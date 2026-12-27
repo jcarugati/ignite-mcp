@@ -98,8 +98,8 @@ export const elementsByClass = (
   return found
 }
 
-export const textByClass = (html: string, className: string, selfClosing = false): string | null =>
-  stripTags(elementsByClass(html, className, selfClosing)[0]?.inner ?? "") || null
+export const textByClass = (html: string, className: string): string | null =>
+  stripTags(elementsByClass(html, className, true)[0]?.inner ?? "") || null
 
 const firstTagText = (html: string, tag: string): string | null =>
   stripTags(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, "i").exec(html)?.[1] ?? "") || null
@@ -108,7 +108,7 @@ const paragraphsText = (html: string): string =>
   [...html.matchAll(/<(p|li)\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((p) => stripTags(p[2] ?? "")).filter(Boolean).join("\n\n")
 
 const extractBackgroundImage = (html: string, pageUrl: string): string | null => {
-  const rawUrl = /background-image\s*:\s*url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]+))\s*\)/i
+  const rawUrl = /background-image\s*:\s*url\(\s*(?:"(.*?)"|'(.*?)'|([^)]+))\s*\)/i
     .exec(decodeHtmlEntities(html))?.slice(1).find(Boolean)?.trim()
   if (!rawUrl) return null
   try {

@@ -27,7 +27,7 @@ let requests = 0
 let posts = 0
 let logins = 0
 let gym = ""
-let holdBooking: (() => Promise<void>) | undefined
+let holdBooking: (() => Promise<number>) | undefined
 const fake = createServer(async (req, res) => {
   requests++
   const url = new URL(req.url!, "http://localhost")
@@ -70,8 +70,7 @@ const fake = createServer(async (req, res) => {
   if (req.method === "POST") {
     posts++
     if (name === "busy") {
-      await holdBooking?.()
-      res.writeHead(200, { "content-type": "application/json" })
+      res.writeHead(await holdBooking?.() ?? 200, { "content-type": "application/json" })
       return res.end('{"ok":true}')
     }
     sessions.delete(req.headers.cookie!)
@@ -340,7 +339,7 @@ it("refuses an overlapping booking for the same member from any client, without 
   const book = (token: string) => call(token, "book_slot", { idTurnoDisponibilidad: 1, confirm: true })
   let finish = () => {}
   const arrived = new Promise<void>(started => {
-    holdBooking = () => new Promise<void>(done => { finish = done; started() })
+    holdBooking = () => new Promise<number>(done => { finish = () => done(200); started() })
   })
   const before = posts
   const first = book(one)
@@ -355,6 +354,30 @@ it("refuses an overlapping booking for the same member from any client, without 
   assert.notEqual((await first).isError, true)
   assert.notEqual((await book(two)).isError, true)
   assert.equal(posts, before + 2)
+})
+
+it("says which booking of a batch was not sent, and frees the lock after a refusal by the gym", async () => {
+  const token = await login("busy")
+  let refused = () => {}
+  const secondRefused = new Promise<void>(done => { refused = done })
+  holdBooking = async () => { await secondRefused; return 409 }
+  const handle = hosted({ issuer, key, gym, query: async (q, values) => {
+    const { rows } = await db.query<Record<string, unknown>>(q, values)
+    if (q.includes("INSERT INTO ignite_attempts") && Number(rows[0]?.attempts) > 1) refused()
+    return rows
+  } })
+  const before = posts
+  const single = mcp(token, "book_slot", { idTurnoDisponibilidad: 1, confirm: true })
+  const message = await single.json()
+  const res = await handle(new Request(resource, {
+    method: "POST", headers: single.headers, body: JSON.stringify([message, { ...message, id: 2 }])
+  }))
+  const texts = (await res.json()).map((r: { result: { content: { text: string }[] } }) => r.result.content[0]!.text).sort()
+  assert.match(texts[0], /This one was not sent; try again in a few minutes\.$/)
+  assert.match(texts[1], /Request failed\. Verify any booking/)
+  assert.equal(posts, before + 1)
+  holdBooking = undefined
+  assert.notEqual((await call(token, "book_slot", { idTurnoDisponibilidad: 1, confirm: true })).isError, true)
 })
 
 it("ends a link only when a read shows the login page, and warns about writes only after one was sent", async () => {

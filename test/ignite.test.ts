@@ -534,8 +534,8 @@ describe("IgniteClient session and read routes", () => {
       `<!-- <div class="news-card"><h5>Old</h5><p>Draft</p></div> -->
        <div class="news-card">
          <!-- </div> -->
-         <div class="news-img" style="background-image:url('a (1).jpg')"/></div>
-         <span class="news-tag"><span>*</span> Aviso</span>
+         <div class="news-img" style="background-image:url('it&#39;s (1).jpg')"/></div>
+         <span class="news-tag"><span class="icon"/><span>*</span> Aviso</span>
          <h5>&ldquo;Hola&rdquo; &mdash; 18&deg; &#8230; &#x2014;</h5>
          <p>Traer:</p><ul><li>Toalla</li><li>Agua<ul><li>Fr&iacute;a</li></ul></li><li><div>Uno</div> <div>Dos</div></li></ul>
          <div class="news-date"><span>06</span>/12</div>
@@ -547,7 +547,7 @@ describe("IgniteClient session and read routes", () => {
       body: "Traer:\n\nToalla\n\nAgua\nFría\n\nUno\nDos",
       tag: "* Aviso",
       date: "06/12",
-      image: "https://gym.test/ignite/a%20(1).jpg",
+      image: "https://gym.test/ignite/it's%20(1).jpg",
       featured: false
     }])
   })
