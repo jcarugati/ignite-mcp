@@ -60,7 +60,7 @@ export const stripComments = (html: string): string => html.replace(/<!--[\s\S]*
 const stripTags = (html: string): string =>
   decodeHtmlEntities(
     html
-      .replace(/<br\s*\/?>|\s*<li\b[^>]*>|<\/(?:p|div|ul|ol)>(?=\S)/gi, "\n")
+      .replace(/<br\s*\/?>|(?<!\s)\s*<li\b[^>]*>|<\/(?:p|div|ul|ol)>(?![ \t\r]*(?:\n|$))/gi, "\n")
       .replace(/<[^>]+>/g, "")
   )
     .replace(/[ \t\r]+/g, " ")
@@ -74,7 +74,12 @@ export const hasClass = (html: string, className: string): boolean =>
   new RegExp(classAttrPattern(className), "i").test(html)
 
 // Outermost elements carrying className. Tracks nested same-name tags so children do not truncate the element.
-export const elementsByClass = (html: string, className: string): Array<{ attrs: string; inner: string }> => {
+// Browsers read <div/> as an open tag; selfClosing reads it as an empty element.
+export const elementsByClass = (
+  html: string,
+  className: string,
+  selfClosing = false
+): Array<{ attrs: string; inner: string }> => {
   const found: Array<{ attrs: string; inner: string }> = []
   const openRe = new RegExp(`<([a-z0-9]+)\\b([^>]*${classAttrPattern(className)}[^>]*)>`, "gi")
   let open: RegExpExecArray | null
@@ -83,7 +88,7 @@ export const elementsByClass = (html: string, className: string): Array<{ attrs:
     let depth = 1
     for (const tag of html.slice(start).matchAll(new RegExp(`<(/?)${open[1]}\\b[^>]*>`, "gi"))) {
       if (tag[1]) depth--
-      else if (!tag[0].endsWith("/>")) depth++
+      else if (!selfClosing || !tag[0].endsWith("/>")) depth++
       if (depth > 0) continue
       found.push({ attrs: open[2] ?? "", inner: html.slice(start, start + tag.index) })
       openRe.lastIndex = start + tag.index
@@ -93,8 +98,8 @@ export const elementsByClass = (html: string, className: string): Array<{ attrs:
   return found
 }
 
-export const textByClass = (html: string, className: string): string | null =>
-  stripTags(elementsByClass(html, className)[0]?.inner ?? "") || null
+export const textByClass = (html: string, className: string, selfClosing = false): string | null =>
+  stripTags(elementsByClass(html, className, selfClosing)[0]?.inner ?? "") || null
 
 const firstTagText = (html: string, tag: string): string | null =>
   stripTags(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, "i").exec(html)?.[1] ?? "") || null

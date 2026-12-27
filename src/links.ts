@@ -33,7 +33,7 @@ export function links(query: Query, key: Buffer, resource: string) {
         [digest("form", csrf, cookie)])
       return row?.request as Authorization | null | undefined
     },
-    async allowAttempt(kind: "ip" | "login", value: string, limit: number) {
+    async allowAttempt(kind: "ip" | "login" | "booking", value: string, limit: number) {
       const [row] = await query(`
         INSERT INTO ignite_attempts VALUES ($1, 1, now() + interval '5 minutes')
         ON CONFLICT (digest) DO UPDATE SET
@@ -41,6 +41,9 @@ export function links(query: Query, key: Buffer, resource: string) {
           expires_at = CASE WHEN ignite_attempts.expires_at <= now() THEN excluded.expires_at ELSE ignite_attempts.expires_at END
         RETURNING attempts`, [digest(kind, value)])
       return Number(row?.attempts) <= limit
+    },
+    async clearAttempts(kind: "booking", value: string) {
+      await query("DELETE FROM ignite_attempts WHERE digest = $1", [digest(kind, value)])
     },
     async issue(login: string, auth: Authorization, session: Session) {
       const account = digest("account", login)
@@ -75,7 +78,8 @@ export function links(query: Query, key: Buffer, resource: string) {
       const box = Buffer.from(String(row.session_box), "base64")
       const cipher = createDecipheriv("aes-256-gcm", mac("session", String(row.account), token), box.subarray(0, 12))
       cipher.setAuthTag(box.subarray(-16))
-      return JSON.parse(Buffer.concat([cipher.update(box.subarray(12, -16)), cipher.final()]).toString("utf8")) as Session
+      const session = JSON.parse(Buffer.concat([cipher.update(box.subarray(12, -16)), cipher.final()]).toString("utf8")) as Session
+      return { ...session, account: String(row.account) }
     },
     async revoke(token: string, clientId?: string) {
       await query("DELETE FROM ignite_links WHERE digest = $1 AND ($2 = '' OR client_id = $2)",

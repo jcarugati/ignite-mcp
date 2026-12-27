@@ -50,7 +50,7 @@ The table shows private and stdio inputs. Member writes also require explicit co
 - **Only call them when the user explicitly asks to perform that action** (booking/cancelling that exact slot, or checking in to the gym). Automated tests and unattended runs must never invoke them against the live `gimnasys.com` site.
 - `book_slot` and `cancel_booking` are **not** an atomic reschedule: cancelling one class does not guarantee the replacement slot can be booked.
 - Safety policy:
-  - Private MCP runs one `book_slot` at a time per process. An overlapping call is refused without being sent, because the confirmation could not tell the two bookings apart.
+  - `book_slot` runs one at a time: per process in private MCP and stdio, and per account in linked mode. An overlapping call is refused without being sent, because the confirmation could not tell the two bookings apart.
   - Never auto-retried after a timeout, network error, or ambiguous response (an exact same-origin `302` to `/ignite/login` before the request ran may re-login and retry once).
   - After every booking `POST` (success or ambiguous), the server calls `GET /api/mis-turnos` and returns `{ confirmed, response, bookings }` (plus `ambiguous: true` and `error` if the write outcome was ambiguous).
   - `check_in` validates the code server-side on `GET /ingreso?c=<code>` (no confirmation POST), parses the `.g-ingreso` HTML card into `{ status, ok, title, detail, studentName?, plan? }`, and never logs or echoes the check-in code or query string.

@@ -27,6 +27,7 @@ let requests = 0
 let posts = 0
 let logins = 0
 let gym = ""
+let holdBooking: (() => Promise<void>) | undefined
 const fake = createServer(async (req, res) => {
   requests++
   const url = new URL(req.url!, "http://localhost")
@@ -68,6 +69,11 @@ const fake = createServer(async (req, res) => {
   }
   if (req.method === "POST") {
     posts++
+    if (name === "busy") {
+      await holdBooking?.()
+      res.writeHead(200, { "content-type": "application/json" })
+      return res.end('{"ok":true}')
+    }
     sessions.delete(req.headers.cookie!)
     res.writeHead(name === "cleanup" ? 200 : 502)
     return res.end()
@@ -114,7 +120,7 @@ const start = async (url = "/api/authorize?" + new URLSearchParams(params)) => {
   const html = await res.text()
   assert.match(html, /autocomplete="current-password"/)
   const csrf = html.match(/name="csrf" value="([^"]+)"/)![1]!
-  return { csrf, headers: { origin: issuer, cookie: cookie.split(";")[0]! } }
+  return { csrf, html, headers: { origin: issuer, cookie: cookie.split(";")[0]! } }
 }
 const sign = async (name: string, entrance = "", url?: string) => {
   const { csrf, headers } = await start(url)
@@ -216,7 +222,9 @@ it("rejects client, redirect, scope, resource, CSRF, login and PKCE failures, co
   const before = logins
   const deny = { csrf, decision: "deny" }
   for (const bad of [{ ...headers, origin: "https://elsewhere.example" }, { ...headers, cookie: "" }]) {
-    assert.equal((await post("/api/authorize", deny, bad)).status, 400)
+    const refused = await post("/api/authorize", deny, bad)
+    assert.equal(refused.status, 400)
+    if (bad.origin === issuer) assert.match(await refused.text(), /Form not accepted/)
   }
   const denial = await post("/api/authorize", deny, headers)
   assert.match(denial.headers.get("location")!, /error=access_denied.*iss=/)
@@ -231,6 +239,9 @@ it("rejects client, redirect, scope, resource, CSRF, login and PKCE failures, co
   assert.doesNotMatch(failedPage, /bad-secret|gs_ignite/)
   assert.match(failedPage, /The gym site may also be unavailable/)
   const pasted = await start()
+  // The browser applies the pattern the same way, so a pasted link is refused before the form is used up.
+  const entrance = new RegExp(`^(?:${pasted.html.match(/ pattern="([^"]+)"/)![1]})$`, "v")
+  assert.deepEqual(["abc123", "a+b/c", "https://gym.example/?c=1"].map(value => entrance.test(value)), [true, true, false])
   const linkAsCode = await post("/api/authorize", {
     csrf: pasted.csrf, decision: "approve", username: "member", password: "fake-member", entrance: "https://gym.example/?c=1"
   }, pasted.headers)
@@ -313,6 +324,37 @@ it("requires confirmation and ownership, keeps ambiguous POSTs single-shot and r
   await db.exec("UPDATE ignite_links SET expires_at = now()")
   assert.equal((await post("/api/token", code)).status, 400)
   assert.equal((await instance()(mcp(active))).status, 401)
+})
+
+it("shows a readable page after too many form requests", async () => {
+  const open = () => instance()(new Request(issuer + "/api/disconnect", { headers: { "x-vercel-forwarded-for": "203.0.113.9" } }))
+  for (let i = 0; i < 60; i++) assert.equal((await open()).status, 200)
+  const limited = await open()
+  assert.equal(limited.status, 429)
+  assert.match(limited.headers.get("content-type")!, /text\/html/)
+  assert.match(await limited.text(), /Too many attempts/)
+})
+
+it("refuses an overlapping booking for the same member from any client, without sending it", async () => {
+  const [one, two] = [await login("busy"), await login("busy", "", extra)]
+  const book = (token: string) => call(token, "book_slot", { idTurnoDisponibilidad: 1, confirm: true })
+  let finish = () => {}
+  const arrived = new Promise<void>(started => {
+    holdBooking = () => new Promise<void>(done => { finish = done; started() })
+  })
+  const before = posts
+  const first = book(one)
+  await arrived
+  holdBooking = undefined
+  const refused = await book(two)
+  assert.equal(refused.isError, true)
+  assert.match(refused.content[0].text, /This one was not sent; try again in a few minutes\.$/)
+  assert.equal(posts, before + 1)
+  assert.notEqual((await call(await login("maintenance"), "book_slot", { idTurnoDisponibilidad: 1, confirm: true })).content[0].text, refused.content[0].text)
+  finish()
+  assert.notEqual((await first).isError, true)
+  assert.notEqual((await book(two)).isError, true)
+  assert.equal(posts, before + 2)
 })
 
 it("ends a link only when a read shows the login page, and warns about writes only after one was sent", async () => {

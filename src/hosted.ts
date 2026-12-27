@@ -5,7 +5,7 @@ import * as Exit from "effect/Exit"
 import * as ManagedRuntime from "effect/ManagedRuntime"
 import * as Redacted from "effect/Redacted"
 import { z } from "zod"
-import { codeForms, DEFAULT_BASE_URL, IgniteClient, IgniteApiError } from "./client.ts"
+import { BOOKING_BUSY, codeForms, DEFAULT_BASE_URL, IgniteClient, IgniteApiError } from "./client.ts"
 import { serveMcp } from "./http.ts"
 import { lifetime, links, scope, type Authorization, type Client, type Query } from "./links.ts"
 import { loginPage, page } from "./link-page.ts"
@@ -140,6 +140,7 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
     if (!session || !bearer) return unauthorized(!!header)
     let expired = false
     let attempted = false
+    let busy = false
     const raw = session.cookie.slice(session.cookie.indexOf("=") + 1)
     const secrets = [raw, decodeURIComponent(raw), encodeURIComponent(raw), bearer, "gs_ignite"]
     const codes = codeForms(session.entrance).filter(Boolean)
@@ -148,7 +149,22 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
       (text.includes(code) && !/^(?:\d{4}-\d{2}-\d{2}(?:[T ][\d:.+Z-]+)?|\d{2}:\d{2}(?::\d{2})?)$/.test(text)))
     const runtime = ManagedRuntime.make(IgniteClient.makeLayer({
       baseUrl: gym, sessionCookie: Redacted.make(session.cookie), checkInCode: Redacted.make(session.entrance),
-      linked: { onExpiry: () => { expired = true }, onWrite: () => { attempted = true } }
+      linked: {
+        onExpiry: () => { expired = true },
+        onWrite: () => { attempted = true },
+        // Requests can run in separate processes, so the database holds the lock. It expires after 5 minutes.
+        lockBooking: book => Effect.acquireUseRelease(
+          Effect.tryPromise({
+            try: () => store.allowAttempt("booking", session.account, 1),
+            catch: () => new IgniteApiError({ message: "Booking lock unavailable." })
+          }),
+          free => {
+            busy = !free
+            return free ? Effect.asSome(book) : Effect.succeedNone
+          },
+          free => free ? Effect.ignore(Effect.tryPromise(() => store.clearAttempts("booking", session.account))) : Effect.void
+        )
+      }
     }))
     try {
       const response = await serveMcp(req, effect => runtime.runPromiseExit(effect.pipe(
@@ -171,7 +187,7 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
           return Effect.succeed(redacted || reflectedSession ? JSON.parse(safe) as typeof value : value)
         }),
         Effect.mapError(() => new IgniteApiError({
-          message: (expired ? "Relink your account." : "Request failed.") +
+          message: (expired ? "Relink your account." : busy ? BOOKING_BUSY : "Request failed.") +
             (attempted ? " Verify any booking or attendance change before retrying." : "")
         }))
       )), session.entrance ? "memberWithCheckIn" : "member")

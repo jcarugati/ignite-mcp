@@ -14,14 +14,15 @@ export interface CheckInResult {
 // shortcut: parses server-rendered .g-ingreso HTML card from GET /ingreso;
 // upgrade to JSON if Gimnasys adds a check-in JSON endpoint.
 export const parseCheckInHtml = (html: string): CheckInResult | null => {
-  const card = elementsByClass(stripComments(html), "g-ingreso")[0]
+  const card = elementsByClass(stripComments(html), "g-ingreso", true)[0]
   if (card === undefined) return null
+  const text = (className: string) => textByClass(card.inner, className, true)
 
   const status = (["rechazado", "aviso", "ok"] as const).find((name) => hasClass(card.attrs, name)) ?? "unknown"
-  const title = textByClass(card.inner, "g-ingreso-titulo") ?? ""
-  const detail = textByClass(card.inner, "g-ingreso-detalle") ?? ""
-  const studentName = textByClass(card.inner, "g-ingreso-nombre")
-  const plan = textByClass(card.inner, "g-ingreso-plan")
+  const title = text("g-ingreso-titulo") ?? ""
+  const detail = text("g-ingreso-detalle") ?? ""
+  const studentName = text("g-ingreso-nombre")
+  const plan = text("g-ingreso-plan")
 
   return {
     status,

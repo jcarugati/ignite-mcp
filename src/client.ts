@@ -19,6 +19,7 @@ import { isValidIsoDate } from "./validation.ts"
 export const DEFAULT_BASE_URL = "https://gimnasys.com/ignite"
 export const SESSION_COOKIE_NAME = "gs_ignite"
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
+export const BOOKING_BUSY = "Another booking is still running. This one was not sent; try again in a few minutes."
 const CHECK_IN_WARNING = "Attendance may have been recorded; verify before trying again."
 
 class IgniteConfigError extends Schema.TaggedError<IgniteConfigError>()("IgniteConfigError", {
@@ -58,7 +59,12 @@ export interface IgniteClientConfig {
   readonly sessionCookie?: Redacted.Redacted<string>
   readonly checkInCode?: Redacted.Redacted<string>
   readonly requestTimeoutMs?: number
-  readonly linked?: { onExpiry(): void; onWrite(): void }
+  readonly linked?: {
+    onExpiry(): void
+    onWrite(): void
+    // Runs one booking at a time per account, or gives None without running it.
+    lockBooking<A, E, R>(book: Effect.Effect<A, E, R>): Effect.Effect<Option.Option<A>, E | IgniteApiError, R>
+  }
 }
 
 export const configFromEnv = (env: NodeJS.ProcessEnv = process.env): IgniteClientConfig => {
@@ -287,7 +293,7 @@ export class IgniteClient extends Context.Service<IgniteClient, {
             : { mode: "login", generation: 0, authenticated: false }
         )
         const loginLock = yield* Semaphore.make(1)
-        const bookLock = yield* Semaphore.make(1)
+        const lockBooking = config.linked?.lockBooking ?? (yield* Semaphore.make(1)).withPermitsIfAvailable(1)
 
         const baseHttp = (yield* HttpClient.HttpClient).pipe(
           HttpClient.mapRequest(HttpClientRequest.prependUrl(baseUrl))
@@ -729,12 +735,9 @@ export class IgniteClient extends Context.Service<IgniteClient, {
         },
         // A second booking would make the "which ID is new" check ambiguous. Refuse it instead of sending it late.
         (book) =>
-          bookLock.withPermitsIfAvailable(1)(book).pipe(
+          lockBooking(book).pipe(
             Effect.flatMap(Option.match({
-              onNone: () =>
-                Effect.fail(new IgniteApiError({
-                  message: "Another booking is still running. This one was not sent; try again when it finishes."
-                })),
+              onNone: () => Effect.fail(new IgniteApiError({ message: BOOKING_BUSY })),
               onSome: Effect.succeed
             }))
           ))
