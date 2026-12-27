@@ -5,7 +5,7 @@ import * as Exit from "effect/Exit"
 import * as ManagedRuntime from "effect/ManagedRuntime"
 import * as Redacted from "effect/Redacted"
 import { z } from "zod"
-import { codeForms, DEFAULT_BASE_URL, IgniteClient, IgniteApiError } from "./client.ts"
+import { BOOKING_BUSY, codeForms, DEFAULT_BASE_URL, IgniteClient, IgniteApiError } from "./client.ts"
 import { serveMcp } from "./http.ts"
 import { lifetime, links, scope, type Authorization, type Client, type Query } from "./links.ts"
 import { loginPage, page } from "./link-page.ts"
@@ -32,6 +32,9 @@ async function verifyChat(fetchMetadata: typeof fetch) {
     info.grant_types?.includes("authorization_code") && info.response_types?.includes("code")
 }
 
+// The sign-in form is opened by people, so its errors are pages.
+const startAgain = () => page("Form not accepted", "<p>It expired, was already used, or a field was not valid. Start again from your client or the disconnect page. For the entrance code, enter only the code, not the full link.</p>", 400)
+const tooMany = () => page("Too many attempts", "<p>Wait a few minutes, then start again from your client or the disconnect page.</p>", 429)
 const failure = (error = "invalid_request", status = 400) => Response.json({ error }, { status })
 const unique = (params: URLSearchParams) => params.size === new Set(params.keys()).size
 const randomId = /^[A-Za-z0-9_-]{43}$/
@@ -87,20 +90,20 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
   async function submit(req: Request, p: URLSearchParams, csrf: string) {
     const prefix = cookieName(csrf) + "="
     const cookie = req.headers.get("cookie")?.split(/;\s*/).find(c => c.startsWith(prefix))?.slice(prefix.length)
-    if (!cookie) return failure()
+    if (!cookie) return startAgain()
     const auth = await store.consume(csrf, cookie)
-    if (auth === undefined || (auth && !allowed(auth))) return failure()
+    if (auth === undefined || (auth && !allowed(auth))) return startAgain()
     if (p.get("decision") === "deny") return auth ? redirect(auth, { error: "access_denied" }) : page("Cancelled", "")
     const username = p.get("username")?.trim()
     const password = p.get("password")
     const entrance = p.get("entrance")?.trim() ?? ""
-    if (entrance.length > 512 || /[\r\n]|:\/\//.test(entrance)) return failure()
-    if (p.get("decision") !== "approve" || !username || username.length > 254 || !password || password.length > 1024) return failure()
-    if (!await store.allowAttempt("login", username.toLowerCase(), 8)) return failure("slow_down", 429)
+    if (entrance.length > 512 || /[\r\n]|:\/\//.test(entrance)) return startAgain()
+    if (p.get("decision") !== "approve" || !username || username.length > 254 || !password || password.length > 1024) return startAgain()
+    if (!await store.allowAttempt("login", username.toLowerCase(), 8)) return tooMany()
     const result = await Effect.runPromiseExit(IgniteClient.use(c => c.loginSession).pipe(
       Effect.provide(IgniteClient.makeLayer({ baseUrl: gym, username: Redacted.make(username), password: Redacted.make(password) }))
     ))
-    if (Exit.isFailure(result)) return page("Sign-in failed", "<p>Check your Gimnasys login and start again from your client or the disconnect page.</p>", 400)
+    if (Exit.isFailure(result)) return page("Sign-in failed", "<p>Check your Gimnasys login. The gym site may also be unavailable. Start again from your client or the disconnect page.</p>", 400)
     if (!auth) {
       await store.disconnect(username)
       return page("Account disconnected", "<p>Remove the connection in your client too. You can close this window.</p>")
@@ -145,7 +148,19 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
       (text.includes(code) && !/^(?:\d{4}-\d{2}-\d{2}(?:[T ][\d:.+Z-]+)?|\d{2}:\d{2}(?::\d{2})?)$/.test(text)))
     const runtime = ManagedRuntime.make(IgniteClient.makeLayer({
       baseUrl: gym, sessionCookie: Redacted.make(session.cookie), checkInCode: Redacted.make(session.entrance),
-      linked: { onExpiry: () => { expired = true }, onWrite: () => { attempted = true } }
+      linked: {
+        onExpiry: () => { expired = true },
+        onWrite: () => { attempted = true },
+        // Requests can run in separate processes, so the database holds the lock. It expires after 5 minutes.
+        lockBooking: book => Effect.acquireUseRelease(
+          Effect.tryPromise({
+            try: () => store.allowAttempt("booking", session.account, 1),
+            catch: () => new IgniteApiError({ message: "Booking lock unavailable." })
+          }),
+          free => free ? Effect.asSome(book) : Effect.succeedNone,
+          free => free ? Effect.ignore(Effect.tryPromise(() => store.clearAttempts("booking", session.account))) : Effect.void
+        )
+      }
     }))
     try {
       const response = await serveMcp(req, effect => runtime.runPromiseExit(effect.pipe(
@@ -167,9 +182,10 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
           if (reflectedSession && !attempted) return Effect.fail(new IgniteApiError({ message: "Sensitive upstream response." }))
           return Effect.succeed(redacted || reflectedSession ? JSON.parse(safe) as typeof value : value)
         }),
-        Effect.mapError(() => new IgniteApiError({
-          message: (expired ? "Relink your account. " : "Request failed. ") +
-            "Verify any booking or attendance change before retrying."
+        Effect.mapError(error => new IgniteApiError({
+          message: error.message === BOOKING_BUSY ? BOOKING_BUSY
+            : (expired ? "Relink your account." : "Request failed.") +
+              (attempted ? " Verify any booking or attendance change before retrying." : "")
         }))
       )), session.entrance ? "memberWithCheckIn" : "member")
       if (expired) {
@@ -209,7 +225,7 @@ export function hosted({ issuer, key, query, clients = [], gym = DEFAULT_BASE_UR
       }
       if (path === "/api/authorize" || path === "/api/disconnect") {
         const ip = req.headers.get("x-vercel-forwarded-for") ?? "local"
-        if (!await store.allowAttempt("ip", ip, 60)) return failure("slow_down", 429)
+        if (!await store.allowAttempt("ip", ip, 60)) return tooMany()
         return authorize(p, path === "/api/disconnect")
       }
     }
@@ -268,6 +284,7 @@ export const endpoint = {
     try {
       return await production()(req)
     } catch {
+      console.error("Linked endpoint setup failed: check the LINK_ settings.")
       return failure("temporarily_unavailable", 503)
     }
   }

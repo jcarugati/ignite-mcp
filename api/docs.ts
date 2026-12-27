@@ -135,7 +135,7 @@ const ENV_VARS: ReadonlyArray<DocEnvVar> = [
     name: "IGNITE_SESSION_COOKIE",
     required: "Alternative to user/pass",
     sensitive: true,
-    purpose: 'Full Cookie header ("gs_ignite=<value>") copied from a browser session; skips /login.'
+    purpose: 'Full Cookie header ("gs_ignite=<value>") copied from a browser session, used directly. /login is only called after it expires, and only if username and password are also set.'
   },
   {
     name: "MCP_AUTH_TOKEN",

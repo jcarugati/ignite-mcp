@@ -41,7 +41,7 @@ const resultJson = (result: unknown, sessionCookieName: string): string => {
     env["IGNITE_USERNAME"], env["IGNITE_PASSWORD"], env["IGNITE_CHECKIN_CODE"]?.trim(),
     cookie, cookie?.match(/(?:^|;\s*)gs_ignite=([^;]+)/)?.[1]
   ].flatMap((value) => value ? [value, encodeURIComponent(value)] : [])
-  // Match whole tokens so a short login cannot rewrite dates or times.
+  // Match whole tokens so a short login cannot rewrite ISO dates or HH:MM times.
   const tokens = [...new Set(secrets)]
     .sort((a, b) => b.length - a.length)
     .map((value) => /^\d{2}$/.test(value) ? String.raw`(?<!\d\d:)${value}(?!:\d\d\b)` : Regex.escape(value))
