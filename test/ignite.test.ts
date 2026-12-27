@@ -534,7 +534,8 @@ describe("IgniteClient session and read routes", () => {
       `<!-- <div class="news-card"><h5>Old</h5><p>Draft</p></div> -->
        <div class="news-card">
          <!-- </div> -->
-         <div class="news-img" style="background-image:url('it&#39;s (1).jpg')"/></div>
+         <div class="news-img" style="background-image:url('it&#39;s
+ (1).jpg')"/></div>
          <span class="news-tag"><span class="icon"/><span>*</span> Aviso</span>
          <h5>&ldquo;Hola&rdquo; &mdash; 18&deg; &#8230; &#x2014;</h5>
          <p>Traer:</p><ul><li>Toalla</li><li>Agua<ul><li>Fr&iacute;a</li></ul></li><li><div>Uno</div> <div>Dos</div></li></ul>

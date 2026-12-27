@@ -108,7 +108,7 @@ const paragraphsText = (html: string): string =>
   [...html.matchAll(/<(p|li)\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((p) => stripTags(p[2] ?? "")).filter(Boolean).join("\n\n")
 
 const extractBackgroundImage = (html: string, pageUrl: string): string | null => {
-  const rawUrl = /background-image\s*:\s*url\(\s*(?:"(.*?)"|'(.*?)'|([^)]+))\s*\)/i
+  const rawUrl = /background-image\s*:\s*url\(\s*(?:"(.*?)"|'(.*?)'|([^)]+))\s*\)/is
     .exec(decodeHtmlEntities(html))?.slice(1).find(Boolean)?.trim()
   if (!rawUrl) return null
   try {
