@@ -745,7 +745,7 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
     assert.equal(retried.confirmed, true)
   })
 
-  it("does not retry POST after timeout and checks GET /api/mis-turnos for confirmation", async (t) => {
+  it("does not retry POST after timeout and checks GET /api/mis-turnos for confirmation", { timeout: 5_000 }, async (t) => {
     const fake = await startFakeIgniteServer(t, {
       onRequest: (req, _res, state) => {
         if (req.method === "POST" && req.path === "/ignite/api/reservar") {
@@ -1103,7 +1103,7 @@ describe("check_in HTML parser and client", () => {
     )
   })
 
-  it("never leaks check-in code or query string in errors/responses and does not retry valid cards or non-auth failures", async (t) => {
+  it("redacts check-in codes and retries only on session expiry", { timeout: 5_000 }, async (t) => {
     const secretCode = "SECRET+FAKE/QR=98765"
     const encodedSecret = encodeURIComponent(secretCode)
     const secretLeakRe = /SECRET\+FAKE\/QR=98765|SECRET%2BFAKE%2FQR%3D98765|\?c=/
@@ -1723,7 +1723,16 @@ describe("Public docs endpoint (api/docs.ts)", () => {
       const res = docsEndpoint.fetch(new Request(`https://docs.example${path}`))
       assert.equal(res.status, 200)
       assert.match(res.headers.get("content-type") ?? "", /^application\/json/i)
-      assert.deepEqual(await res.json(), openapi)
+      const spec = await res.json()
+      assert.deepEqual(spec, openapi)
+      assert.equal(spec.openapi, "3.1.0")
+      assert.ok(spec.paths["/api/mis-turnos"].get)
+      assert.ok(spec.paths["/noticias"].get)
+      // Attendance may change even on a GET. Keep it out of generated operations.
+      const attendance = spec.paths["/ingreso"]
+      assert.equal("get" in attendance, false)
+      assert.equal(attendance["x-observed-navigation"].mayChangeAttendance, true)
+      assert.equal(attendance["x-observed-navigation"].includeInGeneratedTools, false)
     }
   })
 

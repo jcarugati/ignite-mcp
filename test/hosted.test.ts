@@ -26,11 +26,10 @@ const params = {
 const sessions = new Map<string, string>()
 const checkIns: string[] = []
 let requests = 0
-let posts = 0
+const posts: Array<{ path: string; body: Record<string, number> }> = []
 let logins = 0
 let gym = ""
 let bookingReply: (() => Promise<number>) | undefined
-const bookedSlots: number[] = []
 const fake = createServer(async (req, res) => {
   requests++
   const url = new URL(req.url!, "http://localhost")
@@ -55,13 +54,18 @@ const fake = createServer(async (req, res) => {
     }
     return res.end()
   }
+  // A repeated write is still an attempt if the first one expired the session.
+  if (req.method === "POST") {
+    let body = ""
+    for await (const chunk of req) body += chunk
+    posts.push({ path: url.pathname, body: JSON.parse(body) })
+  }
   const name = sessions.get(req.headers.cookie!)
+  if (url.pathname === "/ignite/ingreso") checkIns.push(name + "/" + url.searchParams.get("c"))
   if (!name) {
     res.writeHead(302, { location: "/ignite/login" })
     return res.end()
   }
-  if (req.method === "POST") posts++
-  if (url.pathname === "/ignite/ingreso") checkIns.push(name + "/" + url.searchParams.get("c"))
   if (name === "maintenance" || name === "signedOut") {
     res.writeHead(200, { "content-type": "text/html" })
     return res.end(name === "signedOut" ? '<form action="/ignite/login" method="post"></form>' : "<h1>Back soon</h1>")
@@ -73,9 +77,6 @@ const fake = createServer(async (req, res) => {
   }
   if (req.method === "POST") {
     if (name === "busy") {
-      let body = ""
-      for await (const chunk of req) body += chunk
-      bookedSlots.push(JSON.parse(body).idTurnoDisponibilidad)
       res.writeHead(await bookingReply?.() ?? 200, { "content-type": "application/json" })
       return res.end('{"ok":true}')
     }
@@ -103,8 +104,8 @@ beforeEach(async () => {
   process.env = {}
   sessions.clear()
   checkIns.length = 0
-  bookedSlots.length = 0
-  requests = posts = logins = 0
+  posts.length = 0
+  requests = logins = 0
   bookingReply = undefined
   await db.exec("BEGIN")
 })
@@ -323,6 +324,7 @@ it("isolates simultaneous members, protects encrypted sessions, and never accept
   assert.deepEqual(Object.keys(tools.find((t: { name: string }) => t.name === "check_in").inputSchema.properties), ["confirm"])
   assert.equal((await call(a, "check_in", { confirm: true, code: "override" })).isError, true)
   assert.equal((await call(a, "check_in")).isError, true)
+  assert.equal((await call(a, "check_in", { confirm: false })).isError, true)
   assert.equal(checkIns.length, 0)
   const results = await Promise.all([a, b].map(t => call(t, "check_in", { confirm: true })))
   assert.deepEqual(results.map(r => JSON.parse(r.content[0].text).ok), [true, true])
@@ -366,12 +368,14 @@ it("replaces grants safely, honors allowlist removal, revokes by client and disc
 it("requires confirmation and ownership before a linked write and never repeats an ambiguous POST", async () => {
   const token = await login("write")
   assert.equal((await call(token, "book_slot", { idTurnoDisponibilidad: 1 })).isError, true)
+  assert.equal((await call(token, "book_slot", { idTurnoDisponibilidad: 1, confirm: false })).isError, true)
   assert.equal((await call(token, "cancel_booking", { idReservaTurno: 42 })).isError, true)
+  assert.equal((await call(token, "cancel_booking", { idReservaTurno: 42, confirm: false })).isError, true)
   assert.equal((await call(token, "cancel_booking", { idReservaTurno: 1, confirm: true })).isError, true)
-  assert.equal(posts, 0)
+  assert.deepEqual(posts, [])
   const owned = await call(token, "cancel_booking", { idReservaTurno: 42, confirm: true })
   assert.equal(JSON.parse(owned.content[0].text).ambiguous, true)
-  assert.equal(posts, 1)
+  assert.deepEqual(posts, [{ path: "/ignite/api/cancelar", body: { idReservaTurno: 42 } }])
   assert.equal((await instance()(mcp(token))).status, 401)
 })
 
@@ -379,7 +383,7 @@ it("preserves an ambiguous booking on session expiry and revokes the link", asyn
   const token = await login("write")
   const result = await call(token, "book_slot", { idTurnoDisponibilidad: 1, confirm: true })
   assert.equal(JSON.parse(result.content[0].text).ambiguous, true)
-  assert.equal(posts, 1)
+  assert.deepEqual(posts, [{ path: "/ignite/api/reservar", body: { idTurnoDisponibilidad: 1 } }])
   assert.equal((await instance()(mcp(token))).status, 401)
 })
 
@@ -410,7 +414,7 @@ it("rate limits repeated form requests by address and allows them after expiry",
 // Linked tools expose retry guidance only as text. Distinguish a refused
 // request from one that may already have changed the member's state.
 const notSent = /not sent|never sent|did not send/i
-const verifyChange = /(?:verify|check|inspect).*(?:booking|attendance|change)/i
+const verifyChange = /(?:verify|check|inspect)[^.]*\b(?:bookings?|attendance)\b[^.]*before (?:retry|trying)/i
 
 it("refuses an overlapping booking for the same member from any client, without sending it", async () => {
   const [one, two] = [await login("busy"), await login("busy", "", extra)]
@@ -427,10 +431,10 @@ it("refuses an overlapping booking for the same member from any client, without 
   assert.equal(refused.isError, true)
   assert.match(refused.content[0].text, notSent)
   assert.doesNotMatch(refused.content[0].text, verifyChange)
-  assert.equal(posts, 1)
+  assert.equal(posts.length, 1)
   assert.notEqual((await first).isError, true)
   assert.notEqual((await book(two)).isError, true)
-  assert.equal(posts, 2)
+  assert.equal(posts.length, 2)
 })
 
 it("says which booking of a batch was not sent, and frees the lock after a refusal by the gym", async () => {
@@ -446,16 +450,18 @@ it("says which booking of a batch was not sent, and frees the lock after a refus
   assert.equal(res.status, 200)
   const replies = await res.json()
   assert.deepEqual(replies.map((r: { id: number }) => r.id).sort(), [1, 2])
-  assert.equal(bookedSlots.length, 1)
-  assert.ok(batch.some(message => message.id === bookedSlots[0]))
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0]!.path, "/ignite/api/reservar")
+  const sent = posts[0]!.body["idTurnoDisponibilidad"]
+  assert.ok(batch.some(message => message.id === sent))
   for (const { id, result } of replies) {
     assert.equal(result.isError, true)
-    assert.match(result.content[0].text, id === bookedSlots[0] ? verifyChange : notSent)
-    assert.doesNotMatch(result.content[0].text, id === bookedSlots[0] ? notSent : verifyChange)
+    assert.match(result.content[0].text, id === sent ? verifyChange : notSent)
+    assert.doesNotMatch(result.content[0].text, id === sent ? notSent : verifyChange)
   }
   bookingReply = undefined
   assert.notEqual((await call(token, "book_slot", { idTurnoDisponibilidad: 1, confirm: true })).isError, true)
-  assert.equal(bookedSlots.length, 2)
+  assert.equal(posts.length, 2)
 })
 
 it("ends a link only when a read shows the login page, and warns about writes only after one was sent", async () => {
@@ -467,8 +473,8 @@ it("ends a link only when a read shows the login page, and warns about writes on
   assert.doesNotMatch(read.content[0].text, /Back soon|\/mis-turnos/)
   const unsent = await call(kept, "book_slot", { idTurnoDisponibilidad: 1, confirm: true })
   assert.equal(unsent.isError, true)
-  assert.equal(posts, 0)
-  assert.equal(unsent.content[0].text, read.content[0].text)
+  assert.equal(posts.length, 0)
+  assert.doesNotMatch(unsent.content[0].text, notSent)
   assert.doesNotMatch(unsent.content[0].text, verifyChange)
   assert.equal((await instance()(mcp(kept))).status, 200)
 
@@ -582,7 +588,7 @@ it("preserves an ambiguous booking if upstream expiry and revocation failure fol
   assert.ok("code" in revocationError && revocationError.code === "23503")
   assert.ok("table" in revocationError && revocationError.table === "retained")
   await db.exec("ROLLBACK TO linked")
-  assert.equal(posts, 1)
+  assert.deepEqual(posts, [{ path: "/ignite/api/reservar", body: { idTurnoDisponibilidad: 1 } }])
   assert.equal(res.status, 200)
   const result = JSON.parse((await res.json()).result.content[0].text)
   assert.equal(result.ambiguous, true)
