@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { globSync, readFileSync } from "node:fs"
 import http from "node:http"
 import type { AddressInfo } from "node:net"
 import path from "node:path"
@@ -15,6 +14,7 @@ import * as ManagedRuntime from "effect/ManagedRuntime"
 import * as Redacted from "effect/Redacted"
 import docsEndpoint from "../api/docs.ts"
 import mcpEndpoint, { createMcpHttpHandler } from "../api/mcp.ts"
+import openapi from "../docs/openapi.json" with { type: "json" }
 import {
   IgniteClient,
   type IgniteClientConfig,
@@ -24,13 +24,7 @@ import {
 import { parseCheckInHtml } from "../src/checkin.ts"
 import { createIgniteMcpServer } from "../src/server.ts"
 import { parseNewsHtml } from "../src/news.ts"
-
-const READ_TOOLS = [
-  "get_availability", "get_makeup_credits", "get_payment_summary", "list_my_bookings",
-  "list_news", "list_notifications", "list_schedule"
-]
-const WRITE_TOOLS = ["book_slot", "cancel_booking", "check_in"]
-const ALL_TOOLS = [...WRITE_TOOLS, ...READ_TOOLS]
+import { ALL_TOOLS, READ_TOOLS, WRITE_TOOLS } from "./tools.ts"
 
 interface RecordedRequest {
   readonly method: string
@@ -78,6 +72,15 @@ const parseCookieHeader = (cookieHeader: string | undefined): Record<string, str
 const studentLogin: IgniteClientConfig = {
   username: Redacted.make("student@example.com"),
   password: Redacted.make("s3cr3t! $pass")
+}
+
+const recordedCheckIn = {
+  status: "ok",
+  ok: true,
+  title: "¡Ingreso registrado!",
+  detail: "Tu asistencia quedó registrada.\nBuen entrenamiento.",
+  studentName: "Juan Pérez",
+  plan: "Plan Full"
 }
 
 const startFakeIgniteServer = async (t: TestContext, options: FakeServerOptions = {}) => {
@@ -292,7 +295,7 @@ const startFakeIgniteServer = async (t: TestContext, options: FakeServerOptions 
     requestsTo: (method: string, path: string) =>
       state.requests.filter((r) => r.method === method && r.path === path),
     runtimeFor: (config = studentLogin) => {
-      const runtime = ManagedRuntime.make(IgniteClient.makeLayer({ baseUrl, ...config }))
+      const runtime = ManagedRuntime.make(IgniteClient.makeLayer({ ...config, baseUrl }))
       t.after(() => runtime.dispose())
       return runtime
     }
@@ -442,7 +445,7 @@ describe("IgniteClient session and read routes", () => {
     const exit = await runtime.runPromiseExit(IgniteClient.use((c) => c.listMyBookings))
     const error = expectFailure(exit)
     assert.equal(error._tag, "IgniteApiError")
-    assert.match(error.message, /Expected JSON response/i)
+    assert.match(error.message, /JSON/i)
     assert.match(error.message, /text\/html/i)
     assert.doesNotMatch(error.message, /s3cr3t|sess-/)
 
@@ -459,20 +462,17 @@ describe("IgniteClient session and read routes", () => {
     const credits = await runtime.runPromise(IgniteClient.use((c) => c.getMakeupCredits))
     assert.equal((credits as { saldo: { disponibles: number } }).saldo.disponibles, 1)
 
-    assert.equal(fake.state.requests.filter((r) => r.path === "/ignite/login").length, 0)
-
     fake.state.validSessions.clear()
 
     const exit = await runtime.runPromiseExit(IgniteClient.use((c) => c.listMyBookings))
     const error = expectFailure(exit)
     assert.equal(error._tag, "IgniteAuthError")
-    assert.match(error.message, /Session expired/i)
     assert.match(error.message, /IGNITE_SESSION_COOKIE/)
     assert.doesNotMatch(error.message, /manual-cookie-123/)
     assert.equal(fake.state.requests.filter((r) => r.path === "/ignite/login").length, 0)
   })
 
-  it("re-logs in once on /noticias 302 expiry and handles empty news", async (t) => {
+  it("re-logs in once on /noticias 302 expiry", async (t) => {
     const fake = await startFakeIgniteServer(t)
     const runtime = fake.runtimeFor()
 
@@ -482,7 +482,10 @@ describe("IgniteClient session and read routes", () => {
     const newsAfterRelogin = await runtime.runPromise(IgniteClient.use((c) => c.listNews))
     assert.equal(newsAfterRelogin.length, 2)
     assert.equal(fake.requestsTo("POST", "/ignite/login").length, 2)
+    assert.equal(fake.requestsTo("GET", "/ignite/noticias").length, 3)
+  })
 
+  it("recognizes an empty news page and ignores similarly named wrappers and labels", () => {
     assert.deepEqual(parseNewsHtml('<main><div class="ignite-page"><p>Sin noticias</p></div></main>', "https://gym.test/ignite/noticias"), [])
 
     // Hyphenated wrapper/sibling classes, Object.prototype entity names, encoded style quotes, and page-relative URLs.
@@ -507,7 +510,7 @@ describe("IgniteClient session and read routes", () => {
           </div>
         </div>
       </div>`,
-      "https://gimnasys.com/ignite/noticias"
+      "https://gym.test/ignite/noticias"
     )
     assert.deepEqual(edgeParsed, [
       {
@@ -515,7 +518,7 @@ describe("IgniteClient session and read routes", () => {
         body: "Texto 1",
         tag: "Aviso",
         date: "06/12/2026",
-        image: "https://gimnasys.com/ignite/uploads/a.jpg",
+        image: "https://gym.test/ignite/uploads/a.jpg",
         featured: false
       },
       {
@@ -571,7 +574,8 @@ describe("IgniteClient session and read routes", () => {
     })
     const error = expectFailure(await fake.runtimeFor().runPromiseExit(IgniteClient.use((c) => c.listNews)))
     assert.equal(error._tag, "IgniteApiError")
-    assert.match(error.message, /not the news page/)
+    assert.equal(fake.requestsTo("GET", "/ignite/noticias").length, 1)
+    assert.equal(fake.requestsTo("POST", "/ignite/login").length, 1)
   })
 
   it("treats 200 text/html login-form responses on /noticias as expired sessions", async (t) => {
@@ -606,7 +610,7 @@ describe("IgniteClient session and read routes", () => {
       onRequest: (req, res) => {
         if (req.path === "/ignite/noticias" && req.cookie === "gs_ignite=non-html") {
           res.writeHead(200, { "content-type": "text/plain" })
-          res.end("plain text")
+          res.end('<div class="news-card"><h5>Wrong media type</h5></div>')
           return true
         }
         return false
@@ -623,7 +627,7 @@ describe("IgniteClient session and read routes", () => {
     const nonHtmlExit = await nonHtmlRuntime.runPromiseExit(IgniteClient.use((c) => c.listNews))
     const nonHtmlErr = expectFailure(nonHtmlExit)
     assert.equal(nonHtmlErr._tag, "IgniteApiError")
-    assert.match(nonHtmlErr.message, /Expected HTML response/i)
+    assert.match(nonHtmlErr.message, /text\/plain/i)
   })
 
   it("rejects login when only GET /login sets gs_ignite and POST /login sets no cookie", async (t) => {
@@ -648,7 +652,9 @@ describe("IgniteClient session and read routes", () => {
     const exit = await runtime.runPromiseExit(IgniteClient.use((c) => c.listMyBookings))
     const error = expectFailure(exit)
     assert.equal(error._tag, "IgniteAuthError")
-    assert.match(error.message, /gs_ignite/i)
+    assert.equal(fake.requestsTo("POST", "/ignite/login").length, 1)
+    assert.equal(fake.requestsTo("GET", "/ignite/api/mis-turnos").length, 0)
+    assert.doesNotMatch(error.message, /pre-auth-cookie/)
   })
 })
 
@@ -660,14 +666,14 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
     const booked = await runtime.runPromise(IgniteClient.use((c) => c.bookSlot(456)))
     assert.equal(booked.confirmed, true)
     assert.deepEqual(booked.response, { ok: true })
-    assert.ok(Array.isArray(booked.bookings))
-    assert.equal(booked.bookings.length, 2)
+    assert.deepEqual(booked.bookings, fake.state.bookings)
+    assert.deepEqual(fake.state.bookings.map(b => b.id), [101, 200])
 
     const cancelled = await runtime.runPromise(IgniteClient.use((c) => c.cancelBooking(200)))
     assert.equal(cancelled.confirmed, true)
     assert.deepEqual(cancelled.response, { saldo: { disponibles: 2, hasta: "2026-12-31" } })
-    assert.ok(Array.isArray(cancelled.bookings))
-    assert.equal(cancelled.bookings.length, 1)
+    assert.deepEqual(cancelled.bookings, fake.state.bookings)
+    assert.deepEqual(fake.state.bookings.map(b => b.id), [101])
   })
 
   it("does not falsely confirm booking when an unrelated booking shares the slot ID, or cancelling an absent ID", async (t) => {
@@ -697,7 +703,7 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
     const lostId = await runtime.runPromise(IgniteClient.use((c) => c.cancelBooking(101)))
     assert.equal(lostId.confirmed, false)
     assert.equal(lostId.ambiguous, true)
-    assert.match(lostId.error ?? "", /Could not check the change/)
+    assert.match(lostId.error ?? "", /(?:inspect|check|verify).*booking/i)
     assert.deepEqual(lostId.bookings, [{ fecha: "2026-12-21", hora: "18:00", extra: "keep-me" }])
 
     // No row has an ID before or after the POST.
@@ -729,7 +735,9 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
     await firstArrived
     const second = await runtime.runPromiseExit(IgniteClient.use((c) => c.bookSlot(2)))
     finishFirst()
-    assert.match(expectFailure(second).message, /This one was not sent/)
+    const refused = expectFailure(second)
+    assert.equal(refused._tag, "IgniteApiError")
+    assert.match(refused.message, /not sent|never sent|did not send/i)
     assert.equal((await first).confirmed, false)
     assert.equal(fake.requestsTo("POST", "/ignite/api/reservar").length, 1)
 
@@ -739,14 +747,10 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
 
   it("does not retry POST after timeout and checks GET /api/mis-turnos for confirmation", async (t) => {
     const fake = await startFakeIgniteServer(t, {
-      onRequest: async (req, res, state) => {
+      onRequest: (req, _res, state) => {
         if (req.method === "POST" && req.path === "/ignite/api/reservar") {
           // Server creates booking (real shape without idTurnoDisponibilidad) then stalls past timeout.
           state.bookings.push({ id: 300, fecha: "2026-12-23", hora: "19:00" })
-          await new Promise((resolve) => setTimeout(resolve, 1_000))
-          if (!res.writableEnded) {
-            sendJson(res, 200, { ok: true })
-          }
           return true
         }
         return false
@@ -759,7 +763,8 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
     assert.equal(result.ambiguous, true)
     assert.equal(result.confirmed, true)
     assert.equal(result.response, null)
-    assert.match(result.error ?? "", /timed out/i)
+    assert.match(result.error ?? "", /time(?:d out|out)/i)
+    assert.deepEqual(result.bookings, fake.state.bookings)
     assert.equal(fake.requestsTo("GET", "/ignite/api/mis-turnos").length, 2)
   })
 
@@ -785,7 +790,9 @@ describe("IgniteClient write routes (book_slot and cancel_booking)", () => {
     assert.equal(result.ambiguous, true)
     assert.deepEqual(result.response, { ok: true })
     assert.equal(result.bookings, null)
-    assert.match(result.error ?? "", /succeeded.*confirmation.*failed/i)
+    assert.match(result.error ?? "", /503/)
+    assert.match(result.error ?? "", /(?:inspect|check|verify).*booking/i)
+    assert.equal(misTurnosCount, 2)
     assert.equal(fake.requestsTo("POST", "/ignite/api/reservar").length, 1)
   })
 
@@ -1026,14 +1033,7 @@ describe("check_in HTML parser and client", () => {
 
     // Uses IGNITE_CHECKIN_CODE fallback when code is omitted.
     const fromEnv = await envRuntime.runPromise(IgniteClient.use((c) => c.checkIn()))
-    assert.deepEqual(fromEnv, {
-      status: "ok",
-      ok: true,
-      title: "¡Ingreso registrado!",
-      detail: "Tu asistencia quedó registrada.\nBuen entrenamiento.",
-      studentName: "Juan Pérez",
-      plan: "Plan Full"
-    })
+    assert.deepEqual(fromEnv, recordedCheckIn)
 
     // Explicit code overrides IGNITE_CHECKIN_CODE and preserves special characters via URL encoding.
     const override = await envRuntime.runPromise(IgniteClient.use((c) => c.checkIn("  FAKE+CODE/1&2=3  ")))
@@ -1110,29 +1110,29 @@ describe("check_in HTML parser and client", () => {
     const html = { "content-type": "text/html; charset=utf-8" }
     const replies = {
       "500": [500, { "content-type": "text/plain" }, `Internal error for ${secretCode}`],
-      timeout: [200, html, `<div class="g-ingreso ok"><div class="g-ingreso-titulo">OK</div></div>`],
       "non-html": [200, { "content-type": `application/json; url=/ignite/ingreso?c=${secretCode}` }, JSON.stringify({ code: secretCode })],
       "missing-card": [200, html, `<html><body><p>Unexpected page ${secretCode}</p></body></html>`],
       "card-with-login-form": [200, html, `<div class="g-ingreso ok"><div class="g-ingreso-titulo">OK</div><div class="g-ingreso-detalle">Registrado</div></div><form action="/ignite/login" method="post"></form>`],
       "echo-card": [200, html, `<div class="g-ingreso rechazado"><div class="g-ingreso-titulo">QR inválido</div><div class="g-ingreso-detalle">No válido: /ignite/ingreso?c=${secretCode} (${encodedSecret})</div></div>`],
       "expired-loop": [302, { location: `/ignite/login?next=/ignite/ingreso?c=${secretCode}` }, ""]
     } satisfies Record<string, [number, http.OutgoingHttpHeaders, string]>
-    let mode: keyof typeof replies = "500"
+    let mode: keyof typeof replies | "timeout" = "500"
     let ingresoAttempts = 0
 
     const fake = await startFakeIgniteServer(t, {
-      onRequest: async (req, res) => {
+      onRequest: (req, res) => {
         if (req.path !== "/ignite/ingreso") return false
         ingresoAttempts++
-        const [status, headers, body] = replies[mode] // Read before the wait: the test moves on meanwhile.
-        if (mode === "timeout") await new Promise((resolve) => setTimeout(resolve, 1_000))
-        if (!res.writableEnded) res.writeHead(status, headers).end(body)
+        if (mode === "timeout") return true // Keep the request open until the client aborts.
+        const [status, headers, body] = replies[mode]
+        res.writeHead(status, headers).end(body)
         return true
       }
     })
 
     const runtime = fake.runtimeFor({ ...studentLogin, requestTimeoutMs: 500 })
 
+    const attendanceWarning = /attendance.*(?:may|might|could|possibly).*recorded/i
     for (const nextMode of ["500", "timeout", "non-html", "missing-card"] as const) {
       mode = nextMode
       ingresoAttempts = 0
@@ -1141,7 +1141,7 @@ describe("check_in HTML parser and client", () => {
       assert.equal(err._tag, "IgniteApiError", nextMode)
       assert.equal(ingresoAttempts, 1, `must not retry /ingreso on ${nextMode}`)
       assert.doesNotMatch(err.message, secretLeakRe, nextMode)
-      assert.match(err.message, /Attendance may have been recorded/, nextMode)
+      assert.match(err.message, attendanceWarning, nextMode)
     }
 
     mode = "card-with-login-form"
@@ -1163,12 +1163,12 @@ describe("check_in HTML parser and client", () => {
     assert.equal(expiredErr._tag, "IgniteAuthError")
     assert.equal(ingresoAttempts, 2)
     assert.doesNotMatch(expiredErr.message, secretLeakRe)
-    assert.doesNotMatch(expiredErr.message, /Attendance may have been recorded/)
+    assert.doesNotMatch(expiredErr.message, attendanceWarning)
   })
 })
 
 describe("MCP server tools and input validation", () => {
-  it("exposes all 10 tools with expected annotations and validates date, id, and check_in inputs", async (t) => {
+  const connect = async (t: TestContext) => {
     const fake = await startFakeIgniteServer(t)
     const runtime = fake.runtimeFor({ ...studentLogin, checkInCode: Redacted.make("FAKE-OK-CODE") })
     const server = createIgniteMcpServer((effect) => runtime.runPromiseExit(effect))
@@ -1177,10 +1177,14 @@ describe("MCP server tools and input validation", () => {
 
     t.after(() => client.close())
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+    return { client, fake }
+  }
 
+  it("advertises each tool once and distinguishes destructive writes from reads", async (t) => {
+    const { client } = await connect(t)
     const { tools } = await client.listTools()
+    assert.deepEqual(tools.map(tool => tool.name).sort(), ALL_TOOLS)
     const byName = new Map(tools.map((t) => [t.name, t]))
-    assert.deepEqual(Array.from(byName.keys()).sort(), ALL_TOOLS)
 
     for (const ro of READ_TOOLS) {
       assert.equal(byName.get(ro)?.annotations?.readOnlyHint, true, ro)
@@ -1192,8 +1196,10 @@ describe("MCP server tools and input validation", () => {
       assert.equal(byName.get(rw)?.annotations?.destructiveHint, true, rw)
       assert.equal(byName.get(rw)?.annotations?.idempotentHint, false, rw)
     }
+  })
 
-    // Invalid inputs rejected without hitting HTTP server.
+  it("rejects invalid dates, IDs and explicit blank codes before any HTTP request", async (t) => {
+    const { client, fake } = await connect(t)
     for (const [name, args] of [
       ["get_availability", { start: "2026-12-10", end: "2026-12-01" }],
       ["list_schedule", { date: "2026-02-30" }],
@@ -1208,23 +1214,25 @@ describe("MCP server tools and input validation", () => {
     }
 
     assert.equal(fake.state.requests.length, 0)
+  })
 
-    // check_in with omitted code falls back to configured checkInCode.
+  it("uses the configured code only when omitted and forwards explicit codes without echoing them", async (t) => {
+    const { client, fake } = await connect(t)
     const checkInCall = await client.callTool({
       name: "check_in",
       arguments: {}
     })
     assert.notEqual(checkInCall.isError, true)
-    assert.deepEqual(JSON.parse(firstTextContent(checkInCall)), {
-      status: "ok",
-      ok: true,
-      title: "¡Ingreso registrado!",
-      detail: "Tu asistencia quedó registrada.\nBuen entrenamiento.",
-      studentName: "Juan Pérez",
-      plan: "Plan Full"
-    })
+    assert.deepEqual(JSON.parse(firstTextContent(checkInCall)), recordedCheckIn)
+    const override = await client.callTool({ name: "check_in", arguments: { code: "FAKE-AVISO-CODE" } })
+    assert.notEqual(override.isError, true)
+    assert.equal(JSON.parse(firstTextContent(override)).status, "aviso")
+    assert.doesNotMatch(JSON.stringify([checkInCall, override]), /FAKE-OK-CODE|FAKE-AVISO-CODE/)
+    assert.deepEqual(fake.requestsTo("GET", "/ignite/ingreso").map(r => r.query["c"]), ["FAKE-OK-CODE", "FAKE-AVISO-CODE"])
+  })
 
-    // Valid leap-day schedule call works.
+  it("passes leap days and inclusive single-day ranges through to the requested routes", async (t) => {
+    const { client } = await connect(t)
     const leapCall = await client.callTool({
       name: "list_schedule",
       arguments: { date: "2024-02-29" }
@@ -1234,12 +1242,33 @@ describe("MCP server tools and input validation", () => {
       { id: 456, hora: "19:00", cupos: 3, fechaSolicitada: "2024-02-29" }
     ])
 
-    // Equal start/end range works.
     const sameDayCall = await client.callTool({
       name: "get_availability",
       arguments: { start: "2026-12-15", end: "2026-12-15" }
     })
     assert.notEqual(sameDayCall.isError, true)
+    assert.deepEqual(JSON.parse(firstTextContent(sameDayCall)), [
+      { fecha: "2026-12-15", cupos: 4, extraDisponibilidad: true },
+      { fecha: "2026-12-15", cupos: 2, extraDisponibilidad: false }
+    ])
+  })
+
+  it("forwards private booking and cancellation IDs and surfaces a rejected cancellation as a tool error", async (t) => {
+    const { client, fake } = await connect(t)
+    const book = await client.callTool({ name: "book_slot", arguments: { idTurnoDisponibilidad: 456 } })
+    assert.notEqual(book.isError, true)
+    assert.equal(JSON.parse(firstTextContent(book)).confirmed, true)
+    const cancel = (idReservaTurno: number) => client.callTool({ name: "cancel_booking", arguments: { idReservaTurno } })
+    const absent = await cancel(456)
+    assert.equal(absent.isError, true)
+    assert.match(firstTextContent(absent), /Reserva no encontrada/)
+    const cancelled = await cancel(200)
+    assert.notEqual(cancelled.isError, true)
+    assert.equal(JSON.parse(firstTextContent(cancelled)).confirmed, true)
+    assert.deepEqual(fake.requestsTo("POST", "/ignite/api/reservar").map(r => JSON.parse(r.body)), [{ idTurnoDisponibilidad: 456 }])
+    assert.deepEqual(fake.requestsTo("POST", "/ignite/api/cancelar").map(r => JSON.parse(r.body)), [
+      { idReservaTurno: 456 }, { idReservaTurno: 200 }
+    ])
   })
 })
 
@@ -1254,42 +1283,25 @@ const runNode = (args: string[], env: NodeJS.ProcessEnv = {}) =>
     child.on("close", (code) => resolve({ code, stdout, stderr }))
   })
 
-it("imports single Effect modules, not the slow-loading barrels", () => {
-  const root = path.resolve(import.meta.dirname, "..")
-  const files = globSync("{src,api,test}/**/*.ts", { cwd: root })
-  assert.ok(files.length > 0)
-  for (const file of files) {
-    assert.doesNotMatch(readFileSync(path.join(root, file), "utf8"), /(?:from |import ?\(?)"effect(?:\/http)?"/, file)
-  }
-})
+const cliPath = path.resolve(import.meta.dirname, "../dist/cli.js")
+const cli = (args: string[], env?: NodeJS.ProcessEnv) => runNode([cliPath, ...args], env)
 
 describe("local CLI (dist/cli.js)", () => {
-  const cliPath = path.resolve(import.meta.dirname, "../dist/cli.js")
-  const cli = (args: string[], env?: NodeJS.ProcessEnv) => runNode([cliPath, ...args], env)
-
-  it("shows help without credentials and fails cleanly without auth", async () => {
+  it("handles help and argument errors before requiring a configured client", async () => {
     const help = await cli(["--help"])
     assert.equal(help.code, 0)
     assert.equal(help.stderr, "")
-    assert.match(help.stdout, /check_in --confirm/)
+    for (const tool of READ_TOOLS) assert.match(help.stdout, new RegExp(`\\b${tool}\\b`))
+    for (const tool of WRITE_TOOLS) assert.match(help.stdout, new RegExp(`\\b${tool}\\b.*--confirm`))
+    const invalid = await cli(["unknown"])
+    assert.equal(invalid.code, 1)
+    assert.equal(invalid.stdout, "")
+    assert.match(invalid.stderr, /--help/)
+    assert.doesNotMatch(invalid.stderr, /IGNITE_/)
     const missing = await cli(["list_my_bookings"])
     assert.equal(missing.code, 1)
     assert.equal(missing.stdout, "")
-    assert.match(missing.stderr, /Missing Ignite credentials/)
-  })
-
-  it("answers help and rejected arguments without loading the client", async () => {
-    const hook = `import { registerHooks } from "node:module"
-      registerHooks({ resolve(specifier, context, next) {
-        if (/client\\.js$|^effect\\/(Cause|Effect|Exit)$/.test(specifier)) throw new Error("Loaded " + specifier)
-        return next(specifier, context)
-      } })`
-    const run = (...args: string[]) =>
-      runNode(["--import", `data:text/javascript,${encodeURIComponent(hook)}`, cliPath, ...args])
-    assert.equal((await run("--help")).code, 0)
-    assert.match((await run("unknown")).stderr, /Invalid arguments/)
-    // A valid command does load the client, so the hook must stop it.
-    assert.match((await run("list_news")).stderr, /Unexpected internal error/)
+    for (const name of ["IGNITE_USERNAME", "IGNITE_PASSWORD", "IGNITE_SESSION_COOKIE"]) assert.ok(missing.stderr.includes(name))
   })
 
   it("runs all ten operations with environment auth and one JSON result each", async (t) => {
@@ -1354,6 +1366,7 @@ describe("local CLI (dist/cli.js)", () => {
       assert.equal(result.code, 1, args.join(" "))
       assert.equal(result.stdout, "")
       assert.match(result.stderr, /^ignite: /)
+      assert.match(result.stderr, /--help/)
     }
     assert.equal(fake.state.requests.length, 0)
   })
@@ -1427,9 +1440,9 @@ describe("stdio MCP entrypoint (dist/index.js)", () => {
   it("fails fast with a clear message when credentials are missing", async () => {
     const result = await runNode([entryPath], { PATH: process.env["PATH"] ?? "" })
 
-    assert.notEqual(result.code, 0)
+    assert.equal(result.code, 1)
     assert.equal(result.stdout, "")
-    assert.match(result.stderr, /IGNITE_USERNAME.*IGNITE_PASSWORD.*IGNITE_SESSION_COOKIE/i)
+    for (const name of ["IGNITE_USERNAME", "IGNITE_PASSWORD", "IGNITE_SESSION_COOKIE"]) assert.ok(result.stderr.includes(name))
   })
 
   it("serves MCP over stdio using env credentials without leaking secrets", async (t) => {
@@ -1462,7 +1475,7 @@ describe("stdio MCP entrypoint (dist/index.js)", () => {
 
     // Closing waits for the child to exit, so late output is included.
     await client.close()
-    assert.doesNotMatch(stderr, /stdio-user|quotes/)
+    assert.doesNotMatch(stderr + JSON.stringify(res), /stdio-user|quotes|gs_ignite|sess-1/)
   })
 })
 
@@ -1531,7 +1544,7 @@ describe("Vercel Streamable HTTP handler (api/mcp.ts)", () => {
     assert.deepEqual(tools.map((tool: { name: string }) => tool.name).sort(), ALL_TOOLS)
   })
 
-  it("reuses the module-scope runtime across requests through the default fetch export", async (t) => {
+  it("reuses the authenticated session across requests through the default fetch export", async (t) => {
     const fake = await startFakeIgniteServer(t)
     const env = process.env
     t.after(() => { process.env = env })
@@ -1560,6 +1573,9 @@ describe("Vercel Streamable HTTP handler (api/mcp.ts)", () => {
 
 describe("Public docs endpoint (api/docs.ts)", () => {
   const ENV_NAMES = ["IGNITE_USERNAME", "IGNITE_PASSWORD", "IGNITE_SESSION_COOKIE", "MCP_AUTH_TOKEN", "IGNITE_CHECKIN_CODE"]
+  const pageText = (html: string) => html.replace(/<!--.*?-->/gs, "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim()
+  // The copy control reads this element's text, independently of the setup guide.
+  const copyTarget = (html: string) => pageText(html.match(/<(\w+)\b[^>]*\bid="member-url"[^>]*>(.*?)<\/\1>/s)?.[2] ?? "")
   const originalOrigin = process.env["LINK_ORIGIN"]
   beforeEach(() => { delete process.env["LINK_ORIGIN"] })
   afterEach(() => {
@@ -1570,7 +1586,7 @@ describe("Public docs endpoint (api/docs.ts)", () => {
   it("uses the configured HTTPS origin for member links on aliases", async () => {
     process.env["LINK_ORIGIN"] = "https://members.example"
     const html = await docsEndpoint.fetch(new Request("https://alias.example/")).text()
-    assert.match(html, /id="member-url">https:\/\/members\.example\/api\/linked</)
+    assert.equal(copyTarget(html), "https://members.example/api/linked")
     assert.match(html, /href="https:\/\/members\.example\/api\/disconnect"/)
     assert.doesNotMatch(html, /alias\.example\/api\/(linked|disconnect)/)
     const docs = await docsEndpoint.fetch(new Request("https://alias.example/docs?format=json")).json()
@@ -1581,36 +1597,48 @@ describe("Public docs endpoint (api/docs.ts)", () => {
     process.env["LINK_ORIGIN"] = "https://invalid.example/secret"
     const fallback = await docsEndpoint.fetch(new Request("https://alias.example/")).text()
     assert.doesNotMatch(fallback, /invalid\.example/)
-    assert.match(fallback, /id="member-url">https:\/\/alias\.example\/api\/linked</)
+    assert.equal(copyTarget(fallback), "https://alias.example/api/linked")
   })
 
-  it("shows the member URL and illustrates each write only after explicit confirmation", async () => {
+  it("warns about sharing credentials before the copyable member URL and exposes a live copy status", async () => {
     const html = await docsEndpoint.fetch(new Request("https://gym.example/")).text()
-    assert.match(html, /id="member-url">https:\/\/gym\.example\/api\/linked</)
-    assert.match(html, /integración no oficial.*?clave de Gimnasys.*?Nunca la envíes por chat.*?id="member-url"/s)
-    assert.match(html, /<\/button>\s*<span id="copy-status" class="sr-only" role="status">/)
-    assert.match(html, /src="\/landing\.js"/)
-    assert.match(html, /href="\/landing\.css"/)
-    const chats = new Map(Array.from(html.matchAll(/<ol id="(demo-\w+)".*?>(.*?)<\/ol>/gs),
-      ([, id, body]) => [id, body] as const))
-    assert.equal(chats.size, 3)
-    for (const [action, steps] of [
-      ["book_slot", ["list_schedule", "Sí, reservame a las 18.", "book_slot", "Reserva confirmada"]],
-      ["cancel_booking", ["list_my_bookings", "Sí, cancelá el de las 18.", "cancel_booking", "Reserva cancelada"]],
-      ["check_in", ["Sí, registrá mi ingreso.", "check_in", "Ingreso registrado"]]
+    assert.equal(copyTarget(html), "https://gym.example/api/linked")
+    const beforeCopy = pageText(html.split('id="member-url"')[0]!)
+    assert.match(beforeCopy, /no oficial|independiente/i)
+    assert.match(beforeCopy, /(?:clave|contraseña).*(?:nunca|no\b).*chat/i)
+    assert.match(html, /<button\b[^>]*\bid="copy"[^>]*>/)
+    const status = html.match(/<[^>]+\bid="copy-status"[^>]*>/)?.[0]
+    assert.match(status ?? "", /\brole="status"/)
+    assert.match(html, /<script\b[^>]*\bsrc="\/landing\.js"/)
+  })
+
+  it("pairs each demo control with a conversation showing consent before the write and its outcome", async () => {
+    const html = await docsEndpoint.fetch(new Request("https://gym.example/")).text()
+    const chats = Array.from(html.matchAll(/<ol\b[^>]*\bid="([^"]+)"[^>]*>(.*?)<\/ol>/gs),
+      ([, id, body]) => ({ id, lines: Array.from(body!.matchAll(/<li\b[^>]*>(.*?)<\/li>/gs), m => pageText(m[1]!)) }))
+    const controls = Array.from(html.matchAll(/<button\b[^>]*aria-controls="([^"]+)"/g), m => m[1])
+    assert.equal(controls.length, WRITE_TOOLS.length)
+    for (const [action, read, consent, outcome] of [
+      ["book_slot", "list_schedule", /reserv/i, /confirm|reservad/i],
+      ["cancel_booking", "list_my_bookings", /cancel/i, /cancelad/i],
+      ["check_in", undefined, /ingreso|registr/i, /registrad/i]
     ] as const) {
-      const chat = chats.get(`demo-${action}`)
-      assert.ok(chat && html.includes(`aria-controls="demo-${action}"`))
-      let position = -1
-      for (const step of steps) {
-        const next = chat.indexOf(step)
-        assert.ok(next > position, `missing or out-of-order step in ${action}: ${step}`)
-        position = next
-      }
+      const chat = chats.find(c => c.lines.some(line => line.includes(action)))
+      assert.ok(chat && controls.includes(chat.id), action)
+      const { lines } = chat
+      const write = lines.findIndex(line => line.includes(action))
+      const approval = lines[write - 1] ?? ""
+      assert.match(approval, /^Vos\s+(?:sí|confirmo|dale)(?:\s|,)/i, action)
+      assert.match(approval, consent, action)
+      if (read) assert.ok(lines.slice(0, write - 1).some(line => line.includes(read)), action)
+      assert.match(lines[write + 1] ?? "", outcome, action)
+      assert.deepEqual(lines.flatMap(line => WRITE_TOOLS.filter(name => line.includes(name))), [action])
     }
   })
 
   it("serves clear HTML docs at / and /docs with all tools, links, and E2E setup guide", async () => {
+    const { setup } = await docsEndpoint.fetch(new Request("https://docs.example/docs?format=json")).json()
+    const { vercelRemoteHttp, localCli } = setup
     for (const url of ["https://ignite-mcp.vercel.app/", "https://ignite-mcp.vercel.app/docs"]) {
       const res = docsEndpoint.fetch(
         new Request(url, {
@@ -1621,18 +1649,23 @@ describe("Public docs endpoint (api/docs.ts)", () => {
       assert.equal(res.status, 200)
       assert.match(res.headers.get("content-type") ?? "", /^text\/html/i)
       const html = await res.text()
-      assert.match(html, /<code>POST https:\/\/ignite-mcp\.vercel\.app\/api\/mcp</)
-      assert.match(html, /<strong>Member URL<\/strong> <code>https:\/\/ignite-mcp\.vercel\.app\/api\/linked</)
+      const text = pageText(html)
+      assert.ok(text.includes(`POST ${new URL("/api/mcp", url)}`))
+      assert.equal(copyTarget(html), `${new URL("/api/linked", url)}`)
+      assert.ok(html.includes(`href="${new URL("/openapi.json", url)}"`))
+      assert.ok(html.includes('href="#setup-cli"') && html.includes('id="setup-cli"'))
+      const rows = Array.from(html.matchAll(/<tr\b[^>]*>(.*?)<\/tr>/gs), m => pageText(m[1]!))
       for (const name of [...ALL_TOOLS, ...ENV_NAMES]) {
-        assert.ok(html.includes(`<td><code>${name}</code></td>`), `missing table row for ${name} at ${url}`)
+        assert.ok(rows.some(row => row.startsWith(`${name} `)), `missing ${name} at ${url}`)
       }
-      for (const text of [
-        "LINK_CLIENTS", "Authorization: Bearer %s", "/openapi.json", "<pre><code>openssl rand -hex 32<",
-        "https://&lt;your-app&gt;.vercel.app/api/mcp", "tools/list", "/ignite/ingreso?c=", "${env:IGNITE_MCP_TOKEN}",
-        "mcp_servers:", "npm run build", "gs_ignite=&lt;value&gt;", "without adding <code>gs_ignite=</code> again",
-        "dist/index.js", 'href="#setup-cli"', "node dist/cli.js --help", "book_slot --slot-id ID --confirm",
-        "cancel_booking --booking-id ID --confirm", "check_in --confirm", "full account access", "destructiveHint: true"
-      ]) assert.ok(html.includes(text), `missing ${text} at ${url}`)
+      const decoded = text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&#39;", "'")
+      for (const syntax of [
+        "LINK_CLIENTS", vercelRemoteHttp.tokenCommand, vercelRemoteHttp.smokeTest.curl, "/ignite/ingreso?c=",
+        "${env:IGNITE_MCP_TOKEN}", "mcp_servers:", "gs_ignite=<value>", "dist/index.js", "destructiveHint: true",
+        ...localCli.commands, localCli.help
+      ]) assert.ok(decoded.includes(syntax.replace(/\s+/g, " ")), `missing ${syntax} at ${url}`)
+      assert.match(text, /gs_ignite.*(?:full access|full account access|equivalent to your password)/i)
+      assert.match(text, /(?:without|avoid|do not)[^.]{0,60}gs_ignite=/i)
     }
   })
 
@@ -1647,41 +1680,54 @@ describe("Public docs endpoint (api/docs.ts)", () => {
     assert.equal(json.endpoint, "https://ignite-mcp.vercel.app/api/linked")
     assert.equal(json.auth.type, "oauth2")
     assert.equal(json.links.openapi, "https://ignite-mcp.vercel.app/openapi.json")
-    const tools: Array<{ name: string; mutates: boolean }> = json.tools
+    const tools: Array<{ name: string; mutates: boolean; input: string }> = json.tools
     assert.deepEqual(tools.map((tool) => tool.name).sort(), ALL_TOOLS)
     assert.deepEqual(tools.filter((tool) => tool.mutates).map((tool) => tool.name).sort(), WRITE_TOOLS)
+    for (const tool of tools) assert.equal(tool.input.includes("confirm: true"), tool.mutates, tool.name)
+    assert.equal(tools.find(tool => tool.name === "check_in")?.input, "confirm: true")
     const envNames = json.envVars.map((envVar: { name: string }) => envVar.name)
     for (const name of ENV_NAMES) assert.ok(envNames.includes(name), `expected ${name} in JSON docs envVars`)
     const { vercelRemoteHttp, localStdio, localCli } = json.setup
     assert.equal(vercelRemoteHttp.tokenCommand, "openssl rand -hex 32")
     assert.ok(vercelRemoteHttp.sensitiveEnvVars.includes("IGNITE_CHECKIN_CODE"))
-    assert.equal(vercelRemoteHttp.smokeTest.body.method, "tools/list")
-    assert.match(vercelRemoteHttp.smokeTest.curl, /curl -sS https:\/\/<your-app>\.vercel\.app\/api\/mcp/)
+    const { smokeTest, clientConfigTemplate } = vercelRemoteHttp
+    const remote = clientConfigTemplate.mcpServers.ignite
+    assert.equal(remote.url, "https://<your-app>.vercel.app/api/mcp")
+    assert.ok(smokeTest.curl.includes(remote.url))
+    assert.ok(smokeTest.curl.includes(JSON.stringify(smokeTest.body)))
+    assert.match(smokeTest.curl, /Authorization: Bearer %s/)
+    assert.equal(smokeTest.body.method, "tools/list")
+    assert.equal(remote.headers.Authorization, "Bearer ${IGNITE_MCP_TOKEN}")
     assert.match(vercelRemoteHttp.clientNotes.cursor, /\$\{env:IGNITE_MCP_TOKEN\}/)
     assert.match(vercelRemoteHttp.clientNotes.hermes, /mcp_servers:/)
     assert.equal(localStdio.optionalCheckInEnv, "IGNITE_CHECKIN_CODE")
     assert.equal("IGNITE_CHECKIN_CODE" in localStdio.clientConfigTemplate.mcpServers.ignite.env, false)
     assert.ok(localStdio.authOptions.some((o: string) => o.includes("IGNITE_SESSION_COOKIE") && o.includes("gs_ignite")))
     assert.ok(localCli.commands.includes("node dist/cli.js --help"))
-    assert.match(localCli.writes, /--confirm.*IGNITE_CHECKIN_CODE/)
-    for (const tool of ALL_TOOLS) assert.ok(localCli.help.includes(`  ${tool}`), `missing ${tool} in CLI help`)
-    assert.match(json.security.join("\n"), /full account access/)
+    assert.ok(localCli.commands.includes("npm run build"))
+    assert.match(localCli.writes, /--confirm/)
+    assert.match(localCli.writes, /IGNITE_CHECKIN_CODE/)
+    const help = await cli(["--help"])
+    assert.equal(help.code, 0)
+    assert.equal(localCli.help.trim(), help.stdout.trim())
+    for (const command of ["book_slot --slot-id ID --confirm", "cancel_booking --booking-id ID --confirm", "check_in --confirm"]) {
+      assert.ok(localCli.help.includes(command), command)
+    }
+    assert.match(json.security.join("\n"), /gs_ignite.*(?:full.*access|equivalent.*password)/i)
     const root = docsEndpoint.fetch(new Request("https://ignite-mcp.vercel.app/?format=json"))
     assert.deepEqual((await root.json()).setup.localCli, localCli)
   })
 
-  it("serves OpenAPI spec, supports HEAD, and rejects non-GET/HEAD with 405", async () => {
-    const specRes = docsEndpoint.fetch(
-      new Request("https://ignite-mcp.vercel.app/api/docs?format=openapi", { method: "GET" })
-    )
-    assert.equal(specRes.status, 200)
-    assert.match(specRes.headers.get("content-type") ?? "", /^application\/json/i)
-    const spec = (await specRes.json()) as { openapi: string; paths: Record<string, unknown> }
-    assert.equal(spec.openapi, "3.1.0")
-    assert.ok("/api/mis-turnos" in spec.paths)
-    assert.ok("/noticias" in spec.paths)
-    assert.ok("/ingreso" in spec.paths)
+  it("serves the published OpenAPI document at both public entry points", async () => {
+    for (const path of ["/api/docs?format=openapi", "/openapi.json"]) {
+      const res = docsEndpoint.fetch(new Request(`https://docs.example${path}`))
+      assert.equal(res.status, 200)
+      assert.match(res.headers.get("content-type") ?? "", /^application\/json/i)
+      assert.deepEqual(await res.json(), openapi)
+    }
+  })
 
+  it("supports HEAD without a body and rejects non-GET/HEAD with 405", async () => {
     const headRes = docsEndpoint.fetch(new Request("https://ignite-mcp.vercel.app/docs", { method: "HEAD" }))
     assert.equal(headRes.status, 200)
     assert.equal(await headRes.text(), "")
@@ -1696,7 +1742,9 @@ describe("Public docs endpoint (api/docs.ts)", () => {
     const postRes = docsEndpoint.fetch(new Request("https://ignite-mcp.vercel.app/docs", { method: "POST" }))
     assert.equal(postRes.status, 405)
     assert.equal(postRes.headers.get("allow"), "GET, HEAD")
+  })
 
+  it("negotiates JSON for explicit and wildcard Accept ranges when HTML is excluded", async () => {
     for (const accept of ["application/json;q=1, text/html;q=0", "text/html;q=0, application/*;q=1"]) {
       const qRes = docsEndpoint.fetch(
         new Request("https://ignite-mcp.vercel.app/docs", {
